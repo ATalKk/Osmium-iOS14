@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>1.4.1.0</Version>
+    <Platforms>x64;ARM64</Platforms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OSMIUM_WINDOWS_UPDATE_PUBLIC_KEY_FILE)' != ''">
+    <EmbeddedResource Include="$(OSMIUM_WINDOWS_UPDATE_PUBLIC_KEY_FILE)" LogicalName="Osmium.Update.PublicKey" />
+  </ItemGroup>
+</Project>

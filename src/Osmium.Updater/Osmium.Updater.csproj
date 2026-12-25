@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <StartupObject>Osmium.Updater.Program</StartupObject>
+    <ApplicationIcon>..\..\assets\osmium.ico</ApplicationIcon>
+    <Version>1.4.1.0</Version>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <CetCompat Condition="'$(RuntimeIdentifier)' == 'win-x64'">false</CetCompat>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Osmium.Update\Osmium.Update.csproj" />
+    <EmbeddedResource Include="..\Osmium.App\Strings\zh-CN\Resources.resw" LogicalName="Osmium.Updater.Strings.zh-CN" />
+    <EmbeddedResource Include="..\Osmium.App\Strings\en-US\Resources.resw" LogicalName="Osmium.Updater.Strings.en-US" />
+  </ItemGroup>
+</Project>

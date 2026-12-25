@@ -1,0 +1,133 @@
+name: Build iOS 14.2 (TrollStore)
+
+on:
+  push:
+    branches:
+      - master
+      - main
+      - ios14
+    paths-ignore:
+      - 'README*.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      use_intel_runner:
+        description: Use an Intel Mac runner instead of Apple Silicon (macos-15)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios14:
+    runs-on: ${{ inputs.use_intel_runner && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select Xcode 16.4 (iOS 14.2 compatible SDK)
+        run: |
+          if [ -d "/Applications/Xcode_16.4.app/Contents/Developer" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.9'
+          channel: stable
+          cache: true
+
+      - name: Check build tools
+        run: |
+          flutter --version
+          xcodebuild -version
+          cmake --version
+          pod --version
+          rustc --version
+          cargo --version
+
+      - name: Build unsigned iOS 14.2 app
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '14.2'
+        run: |
+          flutter pub get
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter build ios --release --no-codesign --no-pub
+
+      - name: Audit iOS 14.2 binary compatibility
+        run: |
+          python3 ../scripts/verify_ios14_app.py \
+            build/ios/iphoneos/Runner.app \
+            --report build/ios14-compatibility-report.txt
+
+      - name: Package TrollStore and Unsigned IPAs
+        run: |
+          set -euo pipefail
+
+          # 1. Official-style completely unsigned IPA
+          stage_unsigned="$(mktemp -d "$RUNNER_TEMP/osmium-unsigned.XXXXXX")"
+          mkdir "$stage_unsigned/Payload"
+          ditto build/ios/iphoneos/Runner.app "$stage_unsigned/Payload/Runner.app"
+          find "$stage_unsigned/Payload" -depth \( -name '*.app' -o -name '*.appex' -o -name '*.framework' -o -name '*.dylib' \) -print0 |
+            while IFS= read -r -d '' bundle; do
+              if codesign -d "$bundle" >/dev/null 2>&1; then
+                codesign --remove-signature "$bundle"
+              fi
+            done
+          ipa_unsigned="$PWD/build/Osmium-iOS14-unsigned.ipa"
+          ditto -c -k --norsrc --keepParent "$stage_unsigned/Payload" "$ipa_unsigned"
+          unzip -tq "$ipa_unsigned"
+
+          # 2. TrollStore-ready IPA with concrete Keychain + LAN multicast entitlements preserved
+          stage_ts="$(mktemp -d "$RUNNER_TEMP/osmium-trollstore.XXXXXX")"
+          mkdir "$stage_ts/Payload"
+          ditto "$stage_unsigned/Payload/Runner.app" "$stage_ts/Payload/Runner.app"
+
+          entitlements="$RUNNER_TEMP/trollstore-entitlements.plist"
+          cat > "$entitlements" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>application-identifier</key>
+            <string>OSMIUM1420.com.osmium.osmiumMobile</string>
+            <key>com.apple.developer.networking.multicast</key>
+            <true/>
+            <key>keychain-access-groups</key>
+            <array>
+              <string>OSMIUM1420.com.osmium.osmiumMobile</string>
+            </array>
+          </dict>
+          </plist>
+          EOF
+
+          find "$stage_ts/Payload/Runner.app/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -print0 2>/dev/null |
+            while IFS= read -r -d '' fw; do
+              codesign -f -s - "$fw"
+            done
+          codesign -f -s - --entitlements "$entitlements" "$stage_ts/Payload/Runner.app"
+          codesign -d --entitlements - "$stage_ts/Payload/Runner.app"
+
+          ipa_ts="$PWD/build/Osmium-iOS14-TrollStore.ipa"
+          ditto -c -k --norsrc --keepParent "$stage_ts/Payload" "$ipa_ts"
+          unzip -tq "$ipa_ts"
+
+      - name: Upload iOS 14.2 IPAs and audit report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Osmium-iOS14-IPAs
+          path: |
+            mobile/build/Osmium-iOS14-TrollStore.ipa
+            mobile/build/Osmium-iOS14-unsigned.ipa
+            mobile/build/ios14-compatibility-report.txt
+            mobile/pubspec.lock
+          if-no-files-found: warn
