@@ -26,6 +26,8 @@
 #include <thread>
 #include <vector>
 
+extern "C" int32_t OsmiumMac_IsHardwareDecodeSupported(int32_t codecId);
+
 namespace osmium::mobile
 {
     uint64_t MobileTransport::NowMicros()
@@ -236,7 +238,8 @@ namespace
             return false;
         }
 
-        VTSessionSetProperty(enc, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+        // Keep test encoder non-realtime so a shared CI VM never drops synthetic frames during setup.
+        VTSessionSetProperty(enc, kVTCompressionPropertyKey_RealTime, kCFBooleanFalse);
         VTSessionSetProperty(enc, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
         int32_t fps = 60;
         CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fps);
@@ -277,6 +280,8 @@ namespace
 
         if (col.errors != 0 || static_cast<int>(col.frames.size()) != frameCount || !col.format)
         {
+            std::fprintf(stderr, "Encode details: errors=%d encoded=%zu expected=%d hasFmt=%d\n",
+                         col.errors, col.frames.size(), frameCount, col.format ? 1 : 0);
             Fail("Encoded frame count or format mismatch");
         }
         return true;
