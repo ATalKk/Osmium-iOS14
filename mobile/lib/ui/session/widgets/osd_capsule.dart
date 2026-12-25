@@ -73,8 +73,9 @@ class _OsdCapsuleState extends State<OsdCapsule> {
     final stats = widget.stats;
     final mbps = (stats.bitrateKbps / 1000.0).toStringAsFixed(1);
     final loss = stats.packetLossPercent.toStringAsFixed(1);
-    final frm = stats.decodeTimeMs.round();
+    final frm = stats.decodeTimeMs.toStringAsFixed(1);
     final res = _resolutionLabel(stats);
+    final hasDisp = stats.presentedFps > 0 || stats.maxPresentGapMs > 0;
 
     const style = TextStyle(
       fontFamily: OsmiumTheme.fontFamily,
@@ -106,10 +107,15 @@ class _OsdCapsuleState extends State<OsdCapsule> {
       OsdLevel.detailed => [
         _elapsedString(),
         _routeDisplay(stats),
-        '${stats.fps} fps',
+        hasDisp
+            ? '${stats.fps} fps (disp ${stats.presentedFps})'
+            : '${stats.fps} fps',
         '$mbps Mbps',
         '${stats.rttMs} ms',
         '$frm ms frm.',
+        if (hasDisp)
+          'gap ${stats.maxPresentGapMs}ms'
+              '${stats.hostMaxGapMs > 0 ? ' / pc ${stats.hostMaxGapMs}ms' : ''}',
         '$loss% loss',
         '$res${stats.codecLabel != '--' ? ' ${stats.codecLabel}' : ''}'
             '${stats.isHdr ? ' HDR' : ''}'

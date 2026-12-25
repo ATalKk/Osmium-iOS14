@@ -52,7 +52,9 @@ REQUIRED_EXPORTS = (
     "OsmiumMobile_GenerateKeyPair",
     "OsmiumMobile_CreateTransport",
     "OsmiumMobile_StartSession",
+    "OsmiumMobile_GetPresentationMetrics",
     "OsmiumMac_CreateFrameSink",
+    "OsmiumMac_CopyPixelBufferEx",
     "OsmiumMac_IsHardwareDecodeSupported",
     "OsmiumMobile_GetBuildCommit",
 )

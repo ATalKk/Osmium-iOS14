@@ -642,15 +642,36 @@ class OsmiumEngine {
       return const SessionStatsSnapshot();
     }
     final s = calloc<OsmiumMobileStatsStruct>();
+    final pm = b.getPresentationMetrics != null
+        ? calloc<OsmiumMobilePresentationMetricsStruct>()
+        : null;
     try {
       if (b.getStats(session, s) == 0) return const SessionStatsSnapshot();
       final r = s.ref;
+      var presentedFps = 0;
+      var maxPresentGapMs = 0;
+      var stutterPerSec = 0;
+      var overwrittenFrames = 0;
+      var hostMaxGapMs = 0;
+      if (pm != null && b.getPresentationMetrics!(session, pm) != 0) {
+        final p = pm.ref;
+        presentedFps = p.presentedFps;
+        maxPresentGapMs = p.maxPresentGapMs;
+        stutterPerSec = p.stutterPerSec;
+        overwrittenFrames = p.overwrittenTotal;
+        hostMaxGapMs = p.hostMaxGapMs;
+      }
       return SessionStatsSnapshot(
         fps: r.fps,
         rttMs: r.rttMs,
         bitrateKbps: r.bitrateKbps,
         packetLossPercent: r.packetLossPercentX100 / 100.0,
         decodeTimeMs: r.decodeTimeUs / 1000.0,
+        presentedFps: presentedFps,
+        maxPresentGapMs: maxPresentGapMs,
+        stutterPerSec: stutterPerSec,
+        overwrittenFrames: overwrittenFrames,
+        hostMaxGapMs: hostMaxGapMs,
         videoWidth: r.videoWidth,
         videoHeight: r.videoHeight,
         codecId: r.codecId,
@@ -663,6 +684,7 @@ class OsmiumEngine {
       );
     } finally {
       calloc.free(s);
+      if (pm != null) calloc.free(pm);
     }
   }
 

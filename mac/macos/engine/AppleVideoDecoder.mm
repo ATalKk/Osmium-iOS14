@@ -22,6 +22,13 @@ namespace osmium::mobile
     // -----------------------------------------------------------------------
     AppleFrameSink::~AppleFrameSink()
     {
+#if defined(OSMIUM_IOS_CLIENT)
+        for (CVPixelBufferRef pb : m_Pending)
+        {
+            if (pb) CVPixelBufferRelease(pb);
+        }
+        m_Pending.clear();
+#endif
         if (m_Latest) CVPixelBufferRelease(m_Latest);
     }
 
@@ -30,17 +37,118 @@ namespace osmium::mobile
         if (!pb) return;
         CVPixelBufferRetain(pb);
         std::lock_guard<std::mutex> lock(m_Mutex);
+#if defined(OSMIUM_IOS_CLIENT)
+        // Adaptive 2-slot FIFO absorbs +/-4ms Wi-Fi & 144Hz->60fps pulldown jitter
+        // without silently overwriting undisplayed frames, while capping delay <= 1 frame.
+        while (m_Pending.size() >= kMaxPendingFrames)
+        {
+            CVPixelBufferRef dropped = m_Pending.front();
+            m_Pending.pop_front();
+            if (dropped) CVPixelBufferRelease(dropped);
+            ++m_OverwrittenTotal;
+        }
+        m_Pending.push_back(pb);
+#else
         if (m_Latest) CVPixelBufferRelease(m_Latest);
         m_Latest = pb;
+#endif
         if (m_Fn) m_Fn(m_Ctx);
     }
 
-    CVPixelBufferRef AppleFrameSink::CopyLatest()
+    CVPixelBufferRef AppleFrameSink::CopyLatest(bool* outHasMore)
     {
         std::lock_guard<std::mutex> lock(m_Mutex);
+#if defined(OSMIUM_IOS_CLIENT)
+        if (!m_Pending.empty())
+        {
+            CVPixelBufferRef next = m_Pending.front();
+            m_Pending.pop_front();
+            if (!m_Pending.empty())
+            {
+                ++m_ConsecutiveNonEmptyAfterPop;
+                if (m_ConsecutiveNonEmptyAfterPop >= kStandingBacklogResetThreshold)
+                {
+                    // Standing 1-frame backlog across ~300ms of steady arrivals: skip one to snap
+                    // back to minimum latency without disturbing alternating 144Hz->60fps pulldown.
+                    if (next) CVPixelBufferRelease(next);
+                    next = m_Pending.front();
+                    m_Pending.pop_front();
+                    ++m_OverwrittenTotal;
+                    m_ConsecutiveNonEmptyAfterPop = 0;
+                }
+            }
+            else
+            {
+                m_ConsecutiveNonEmptyAfterPop = 0;
+            }
+
+            if (m_Latest) CVPixelBufferRelease(m_Latest);
+            m_Latest = next;
+
+            const uint64_t nowUs = MobileTransport::NowMicros();
+            if (m_WindowStartUs == 0) m_WindowStartUs = nowUs;
+            ++m_PresentedWindow;
+            if (m_LastPresentUs > 0 && nowUs > m_LastPresentUs)
+            {
+                const uint64_t gapUs = nowUs - m_LastPresentUs;
+                if (gapUs < 250000ULL)
+                {
+                    if (gapUs > m_MaxGapUsWindow) m_MaxGapUsWindow = static_cast<uint32_t>(gapUs);
+                    if (gapUs > 23000ULL) ++m_StutterWindow;
+                }
+            }
+            m_LastPresentUs = nowUs;
+            if (nowUs - m_WindowStartUs >= 1000000ULL)
+            {
+                const uint64_t dtUs = nowUs - m_WindowStartUs;
+                m_DispFps = static_cast<uint32_t>((m_PresentedWindow * 1000000ULL + dtUs / 2ULL) / dtUs);
+                m_DispMaxGapMs = (m_MaxGapUsWindow + 500U) / 1000U;
+                m_DispStutterPerSec = m_StutterWindow;
+                m_WindowStartUs = nowUs;
+                m_PresentedWindow = 0;
+                m_StutterWindow = 0;
+                m_MaxGapUsWindow = 0;
+            }
+        }
+        if (outHasMore) *outHasMore = !m_Pending.empty();
+#else
+        if (outHasMore) *outHasMore = false;
+#endif
         if (!m_Latest) return nullptr;
         CVPixelBufferRetain(m_Latest);
         return m_Latest;
+    }
+
+    void AppleFrameSink::GetMetrics(AppleFrameSinkMetrics& outMetrics)
+    {
+        outMetrics = {};
+#if defined(OSMIUM_IOS_CLIENT)
+        std::lock_guard<std::mutex> lock(m_Mutex);
+        const uint64_t nowUs = MobileTransport::NowMicros();
+        const bool stale = m_LastPresentUs == 0 || (nowUs > m_LastPresentUs && nowUs - m_LastPresentUs >= 1500000ULL);
+        if (stale)
+        {
+            outMetrics.presentedFps = 0;
+            outMetrics.maxGapMs = 0;
+            outMetrics.stutterPerSec = 0;
+        }
+        else if (m_DispFps == 0 && m_PresentedWindow > 0 && m_WindowStartUs > 0 && nowUs > m_WindowStartUs &&
+                 nowUs - m_WindowStartUs >= 250000ULL)
+        {
+            const uint64_t dtUs = nowUs - m_WindowStartUs;
+            outMetrics.presentedFps = static_cast<uint32_t>((m_PresentedWindow * 1000000ULL + dtUs / 2ULL) / dtUs);
+            outMetrics.maxGapMs = (m_MaxGapUsWindow + 500U) / 1000U;
+            outMetrics.stutterPerSec = m_StutterWindow;
+        }
+        else
+        {
+            outMetrics.presentedFps = m_DispFps;
+            outMetrics.maxGapMs = m_DispMaxGapMs;
+            outMetrics.stutterPerSec = m_DispStutterPerSec;
+        }
+        outMetrics.overwrittenTotal = m_OverwrittenTotal;
+        outMetrics.pendingDepth = static_cast<uint32_t>(m_Pending.size());
+#endif
     }
 
     void AppleFrameSink::Detach()
@@ -359,7 +467,14 @@ namespace osmium::mobile
     {
         std::lock_guard<std::mutex> lock(m_Mutex);
         if (m_Sink == sink && !m_SurfaceStale.load(std::memory_order_acquire)) return;
+#if defined(OSMIUM_IOS_CLIENT)
+        {
+            std::lock_guard<std::mutex> rl(m_ResultMutex);
+            m_Sink = std::move(sink);
+        }
+#else
         m_Sink = std::move(sink);
+#endif
         m_HasSurface.store(m_Sink != nullptr, std::memory_order_release);
         m_SurfaceStale.store(false, std::memory_order_release);
         m_WaitForKeyFrame.store(true, std::memory_order_relaxed);
@@ -369,7 +484,14 @@ namespace osmium::mobile
     {
         std::lock_guard<std::mutex> lock(m_Mutex);
         DestroySessionLocked();
+#if defined(OSMIUM_IOS_CLIENT)
+        {
+            std::lock_guard<std::mutex> rl(m_ResultMutex);
+            m_Sink.reset();
+        }
+#else
         m_Sink.reset();
+#endif
         m_HasSurface.store(false, std::memory_order_release);
     }
 
@@ -382,6 +504,17 @@ namespace osmium::mobile
             CFRelease(m_Session);
             m_Session = nullptr;
         }
+#if defined(OSMIUM_IOS_CLIENT)
+        {
+            std::lock_guard<std::mutex> rl(m_ResultMutex);
+            m_Pending.clear();
+            m_Completed.clear();
+            m_AsyncConsecutiveErrors = 0;
+            m_InFlightFrames.store(0, std::memory_order_release);
+            m_HasCompleted.store(false, std::memory_order_release);
+            m_NeedsSessionRebuild.store(false, std::memory_order_release);
+        }
+#endif
         if (m_Format)
         {
             CFRelease(m_Format);
@@ -405,12 +538,59 @@ namespace osmium::mobile
         if (hardRebuild) DestroySessionLocked();
     }
 
+#if defined(OSMIUM_IOS_CLIENT)
+    bool AppleVideoDecoder::GetSinkMetrics(AppleFrameSinkMetrics& outMetrics)
+    {
+        std::shared_ptr<AppleFrameSink> sink;
+        {
+            std::lock_guard<std::mutex> rl(m_ResultMutex);
+            sink = m_Sink;
+        }
+        if (!sink)
+        {
+            outMetrics = {};
+            return false;
+        }
+        sink->GetMetrics(outMetrics);
+        return true;
+    }
+
+    uint32_t AppleVideoDecoder::DrainCompletedOutputs(uint32_t& outDecodeTimeUs, uint64_t* outRenderedCaptureUs)
+    {
+        outDecodeTimeUs = 0;
+        if (outRenderedCaptureUs) *outRenderedCaptureUs = 0;
+        uint32_t drained = 0;
+        std::lock_guard<std::mutex> rl(m_ResultMutex);
+        while (!m_Completed.empty())
+        {
+            const auto item = m_Completed.front();
+            m_Completed.pop_front();
+            outDecodeTimeUs = item.decodeUs;
+            if (outRenderedCaptureUs && item.captureUs > 0) *outRenderedCaptureUs = item.captureUs;
+            ++drained;
+        }
+        m_HasCompleted.store(false, std::memory_order_release);
+        return drained;
+    }
+
+    uint32_t AppleVideoDecoder::DrainPendingOutput(uint32_t& outDecodeTimeUs, uint64_t* outRenderedCaptureUs)
+    {
+        if (m_NeedsSessionRebuild.exchange(false, std::memory_order_acq_rel))
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            DestroySessionLocked();
+            m_WaitForKeyFrame.store(true, std::memory_order_relaxed);
+        }
+        return DrainCompletedOutputs(outDecodeTimeUs, outRenderedCaptureUs);
+    }
+#else
     uint32_t AppleVideoDecoder::DrainPendingOutput(uint32_t& outDecodeTimeUs, uint64_t* outRenderedCaptureUs)
     {
         outDecodeTimeUs = 0;
         if (outRenderedCaptureUs) *outRenderedCaptureUs = 0;
         return 0;
     }
+#endif
 
     bool AppleVideoDecoder::BuildFormatLocked(
         uint8_t codecId, const std::vector<Nal>& units, uint16_t width, uint16_t height, bool isHdr)
@@ -622,7 +802,7 @@ namespace osmium::mobile
             if ((frame.colorFlags & proto::kVideoFlagYuv444) != 0 &&
                 (st == kVTVideoDecoderUnsupportedDataFormatErr || st == kVTCouldNotFindVideoDecoderErr ||
                  st == kVTVideoDecoderMalfunctionErr))
-                m_Yuv444DecodeFailed = true;
+                m_Yuv444DecodeFailed.store(true, std::memory_order_release);
 #endif
             LOGE("VTDecompressionSessionCreate failed (%d, codec=%u)", static_cast<int>(st), frame.codecId);
             m_Session = nullptr;
@@ -754,15 +934,86 @@ namespace osmium::mobile
         }
     }
 
-    void AppleVideoDecoder::OnDecoded(void* refCon, void* frameRefCon, OSStatus status, VTDecodeInfoFlags /*flags*/,
+    void AppleVideoDecoder::OnDecoded(void* refCon, void* frameRefCon, OSStatus status, VTDecodeInfoFlags flags,
                                       CVImageBufferRef image, CMTime pts, CMTime /*duration*/)
     {
         auto* self = static_cast<AppleVideoDecoder*>(refCon);
-        auto* outPts = static_cast<uint64_t*>(frameRefCon);
+        if (!self) return;
 #if defined(OSMIUM_IOS_CLIENT)
-        if (self && status != noErr) self->m_DecodeOutputStatus = status;
-#endif
-        if (status != noErr || !image || !self) return;
+        const uint64_t token = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(frameRefCon));
+        PendingDecode meta{};
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> rl(self->m_ResultMutex);
+            auto it = self->m_Pending.find(token);
+            if (it != self->m_Pending.end())
+            {
+                meta = std::move(it->second);
+                self->m_Pending.erase(it);
+                self->m_InFlightFrames.fetch_sub(1, std::memory_order_acq_rel);
+                found = true;
+            }
+        }
+        if (!found) return;
+
+        if (status != noErr || !image || (flags & kVTDecodeInfo_FrameDropped) != 0)
+        {
+            if (status != noErr)
+            {
+                std::lock_guard<std::mutex> rl(self->m_ResultMutex);
+                ++self->m_AsyncConsecutiveErrors;
+                if (meta.isYuv444 &&
+                    (status == kVTVideoDecoderUnsupportedDataFormatErr ||
+                     (meta.isKeyFrame && (status == kVTVideoDecoderBadDataErr || status == kVTVideoDecoderMalfunctionErr))))
+                {
+                    self->m_Yuv444DecodeFailed.store(true, std::memory_order_release);
+                }
+                if (status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr ||
+                    self->m_AsyncConsecutiveErrors >= 4)
+                {
+                    self->m_NeedsSessionRebuild.store(true, std::memory_order_release);
+                }
+                self->m_WaitForKeyFrame.store(true, std::memory_order_relaxed);
+            }
+            return;
+        }
+
+        CVPixelBufferRef toPresent = image;
+        CVPixelBufferRef toneMapped = nullptr;
+        if (meta.isHdr)
+        {
+            toneMapped = self->ToneMapHdr(image);
+            if (!toneMapped) return;
+            toPresent = toneMapped;
+        }
+
+        // Honest wall-clock hardware decode (+ HDR tone-map if active) time from submit -> pixel buffer ready.
+        const uint64_t readyUs = MobileTransport::NowMicros();
+        const uint32_t actualDecodeUs = readyUs > meta.submitUs
+            ? static_cast<uint32_t>(readyUs - meta.submitUs) : 0;
+
+        if (meta.sink)
+        {
+            meta.sink->Present(toPresent);
+        }
+        if (toneMapped) CVPixelBufferRelease(toneMapped);
+
+        uint64_t renderedPts = meta.captureUs;
+        if (CMTIME_IS_NUMERIC(pts) && pts.value > 0)
+        {
+            renderedPts = static_cast<uint64_t>(pts.value);
+        }
+
+        {
+            std::lock_guard<std::mutex> rl(self->m_ResultMutex);
+            self->m_AsyncConsecutiveErrors = 0;
+            self->m_Completed.push_back({actualDecodeUs, renderedPts});
+            self->m_HasCompleted.store(true, std::memory_order_release);
+        }
+#else
+        (void)flags;
+        auto* outPts = static_cast<uint64_t*>(frameRefCon);
+        if (status != noErr || !image) return;
         if (self->m_Sink)
         {
             if (self->m_IsHdr)
@@ -782,6 +1033,7 @@ namespace osmium::mobile
         {
             *outPts = static_cast<uint64_t>(pts.value);
         }
+#endif
     }
 
     uint32_t AppleVideoDecoder::DecodeAndRender(
@@ -795,22 +1047,29 @@ namespace osmium::mobile
         if (frame.payload.empty()) return 0;
 
         std::lock_guard<std::mutex> lock(m_Mutex);
+#if defined(OSMIUM_IOS_CLIENT)
+        if (m_NeedsSessionRebuild.exchange(false, std::memory_order_acq_rel))
+        {
+            DestroySessionLocked();
+            m_WaitForKeyFrame.store(true, std::memory_order_relaxed);
+        }
+#endif
         if (!m_Sink) return 0;
 
         if (m_WaitForKeyFrame.load(std::memory_order_relaxed) && !frame.isKeyFrame) return 0;
 
-        std::vector<Nal> units;
+        m_NalScratch.clear();
         if (static_cast<proto::VideoCodecId>(frame.codecId) == proto::VideoCodecId::AV1)
         {
-            SplitObus(frame.payload.data(), frame.payload.size(), units);
+            SplitObus(frame.payload.data(), frame.payload.size(), m_NalScratch);
         }
         else
         {
-            SplitAnnexB(frame.payload.data(), frame.payload.size(), units);
+            SplitAnnexB(frame.payload.data(), frame.payload.size(), m_NalScratch);
         }
-        if (units.empty()) return 0;
+        if (m_NalScratch.empty()) return 0;
 
-        if (!EnsureSessionLocked(frame, units))
+        if (!EnsureSessionLocked(frame, m_NalScratch))
         {
             m_WaitForKeyFrame.store(true, std::memory_order_relaxed);
             return 0;
@@ -819,7 +1078,7 @@ namespace osmium::mobile
         m_Width.store(frame.width, std::memory_order_relaxed);
         m_Height.store(frame.height, std::memory_order_relaxed);
 
-        CMBlockBufferRef block = BuildSampleLocked(frame.codecId, units);
+        CMBlockBufferRef block = BuildSampleLocked(frame.codecId, m_NalScratch);
         if (!block) return 0;
 
         CMSampleTimingInfo timing{};
@@ -832,24 +1091,78 @@ namespace osmium::mobile
         CFRelease(block);
         if (st != noErr || !sb) return 0;
 
+#if defined(OSMIUM_IOS_CLIENT)
+        // Bound in-flight async frames so bursty Wi-Fi traffic cannot queue deep inside VideoToolbox.
+        if (m_InFlightFrames.load(std::memory_order_acquire) >= 4)
+        {
+            VTDecompressionSessionWaitForAsynchronousFrames(m_Session);
+        }
+
+        const uint64_t t0 = MobileTransport::NowMicros();
+        uint64_t token = 0;
+        {
+            std::lock_guard<std::mutex> rl(m_ResultMutex);
+            token = ++m_NextFrameToken;
+            if (token == 0) token = ++m_NextFrameToken;
+            m_Pending.emplace(token, PendingDecode{
+                t0,
+                frame.captureTimeUs,
+                m_IsHdr,
+                (frame.colorFlags & proto::kVideoFlagYuv444) != 0,
+                frame.isKeyFrame,
+                m_Sink,
+            });
+            m_InFlightFrames.fetch_add(1, std::memory_order_release);
+        }
+
+        VTDecodeInfoFlags info = 0;
+        // Full-clock asynchronous hardware decode: omit kVTDecodeFrame_1xRealTimePlayback
+        // (which lets AppleAVE downclock to a low-power 1x state) and avoid blocking DecodeLoop.
+        // True wall-clock decode latency (submit -> OnDecoded) is measured honestly in OnDecoded.
+        st = VTDecompressionSessionDecodeFrame(
+            m_Session,
+            sb,
+            kVTDecodeFrame_EnableAsynchronousDecompression,
+            reinterpret_cast<void*>(static_cast<uintptr_t>(token)),
+            &info);
+        CFRelease(sb);
+
+        if (st != noErr)
+        {
+            {
+                std::lock_guard<std::mutex> rl(m_ResultMutex);
+                auto it = m_Pending.find(token);
+                if (it != m_Pending.end())
+                {
+                    m_Pending.erase(it);
+                    m_InFlightFrames.fetch_sub(1, std::memory_order_acq_rel);
+                }
+            }
+            if ((frame.colorFlags & proto::kVideoFlagYuv444) != 0 &&
+                (st == kVTVideoDecoderUnsupportedDataFormatErr ||
+                 (frame.isKeyFrame && (st == kVTVideoDecoderBadDataErr || st == kVTVideoDecoderMalfunctionErr))))
+                m_Yuv444DecodeFailed.store(true, std::memory_order_release);
+            ++m_ConsecutiveErrors;
+            LOGW("VTDecompressionSessionDecodeFrame failed (%d, streak=%u)", static_cast<int>(st), m_ConsecutiveErrors);
+            if (st == kVTInvalidSessionErr || st == kVTVideoDecoderMalfunctionErr || m_ConsecutiveErrors >= 4)
+            {
+                DestroySessionLocked();
+            }
+            m_WaitForKeyFrame.store(true, std::memory_order_relaxed);
+            return DrainCompletedOutputs(outDecodeTimeUs, outRenderedCaptureUs);
+        }
+
+        m_ConsecutiveErrors = 0;
+        return DrainCompletedOutputs(outDecodeTimeUs, outRenderedCaptureUs);
+#else
         const uint64_t t0 = MobileTransport::NowMicros();
         uint64_t renderedPts = 0;
         m_FramesOut = 0;
-#if defined(OSMIUM_IOS_CLIENT)
-        m_DecodeOutputStatus = noErr;
-#endif
         VTDecodeInfoFlags info = 0;
         // No asynchronous flag: the output callback runs before DecodeFrame returns.
         st = VTDecompressionSessionDecodeFrame(m_Session, sb, kVTDecodeFrame_1xRealTimePlayback, &renderedPts, &info);
         CFRelease(sb);
 
-#if defined(OSMIUM_IOS_CLIENT)
-        if (st == noErr && m_FramesOut == 0) st = m_DecodeOutputStatus;
-        if ((frame.colorFlags & proto::kVideoFlagYuv444) != 0 &&
-            (st == kVTVideoDecoderUnsupportedDataFormatErr ||
-             (frame.isKeyFrame && (st == kVTVideoDecoderBadDataErr || st == kVTVideoDecoderMalfunctionErr))))
-            m_Yuv444DecodeFailed = true;
-#endif
         if (st != noErr)
         {
             ++m_ConsecutiveErrors;
@@ -868,6 +1181,7 @@ namespace osmium::mobile
         outDecodeTimeUs = static_cast<uint32_t>(MobileTransport::NowMicros() - t0);
         if (outRenderedCaptureUs) *outRenderedCaptureUs = renderedPts > 0 ? renderedPts : frame.captureTimeUs;
         return m_FramesOut;
+#endif
     }
 }
 
@@ -905,7 +1219,16 @@ extern "C"
     OSMIUM_MOBILE_API CVPixelBufferRef OsmiumMac_CopyPixelBuffer(int64_t id)
     {
         auto sink = osmium::mobile::AcquireAppleFrameSink(id);
-        return sink ? sink->CopyLatest() : nullptr;
+        return sink ? sink->CopyLatest(nullptr) : nullptr;
+    }
+
+    OSMIUM_MOBILE_API CVPixelBufferRef OsmiumMac_CopyPixelBufferEx(int64_t id, int32_t* outHasMore)
+    {
+        bool hasMore = false;
+        auto sink = osmium::mobile::AcquireAppleFrameSink(id);
+        CVPixelBufferRef pb = sink ? sink->CopyLatest(&hasMore) : nullptr;
+        if (outHasMore) *outHasMore = hasMore ? 1 : 0;
+        return pb;
     }
 
     OSMIUM_MOBILE_API int32_t OsmiumMac_IsHardwareDecodeSupported(int32_t codecId)

@@ -91,6 +91,19 @@ final class OsmiumMobileSessionDiagnosticsStruct extends Struct {
   external int lastRenderAgeMs;
 }
 
+final class OsmiumMobilePresentationMetricsStruct extends Struct {
+  @Uint32()
+  external int presentedFps;
+  @Uint32()
+  external int maxPresentGapMs;
+  @Uint32()
+  external int stutterPerSec;
+  @Uint32()
+  external int overwrittenTotal;
+  @Uint32()
+  external int hostMaxGapMs;
+}
+
 final class OsmiumMobileGamepadStateStruct extends Struct {
   @Uint8()
   external int controllerIndex;
@@ -654,6 +667,8 @@ class NativeBindings {
   getStats;
   late final int Function(Pointer<Void>, Pointer<OsmiumMobileSessionDiagnosticsStruct>)?
       getSessionDiagnostics = _lookupSessionDiagnostics();
+  late final int Function(Pointer<Void>, Pointer<OsmiumMobilePresentationMetricsStruct>)?
+      getPresentationMetrics = _lookupPresentationMetrics();
 
   late final int Function(Pointer<Void>)? getStalledVideoRoute =
       _lookupStalledVideoRoute();
@@ -759,6 +774,18 @@ class NativeBindings {
         Int32 Function(Pointer<Void>, Pointer<OsmiumMobileSessionDiagnosticsStruct>),
         int Function(Pointer<Void>, Pointer<OsmiumMobileSessionDiagnosticsStruct>)
       >('OsmiumMobile_GetSessionDiagnostics');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  int Function(Pointer<Void>, Pointer<OsmiumMobilePresentationMetricsStruct>)?
+  _lookupPresentationMetrics() {
+    try {
+      return _lib.lookupFunction<
+        Int32 Function(Pointer<Void>, Pointer<OsmiumMobilePresentationMetricsStruct>),
+        int Function(Pointer<Void>, Pointer<OsmiumMobilePresentationMetricsStruct>)
+      >('OsmiumMobile_GetPresentationMetrics');
     } catch (_) {
       return null;
     }

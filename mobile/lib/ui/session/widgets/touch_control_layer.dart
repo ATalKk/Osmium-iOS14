@@ -1726,20 +1726,28 @@ class TouchControlLayerState extends State<TouchControlLayer>
               return Positioned.fromRect(
                 rect: rect,
                 child: RepaintBoundary(
-                  child: FadeTransition(
-                    opacity: widget.videoReveal,
-                    child: ScaleTransition(
-                      scale: Tween<double>(begin: 1.03, end: 1).animate(
-                        CurvedAnimation(
-                          parent: widget.videoReveal,
-                          curve: MiuixMotion.standardDecelerate,
-                        ),
-                      ),
-                      child: Texture(
-                        textureId: id,
-                        filterQuality: FilterQuality.medium,
-                      ),
+                  child: AnimatedBuilder(
+                    animation: widget.videoReveal,
+                    // Use FilterQuality.low (pure hardware bilinear) so Impeller Metal
+                    // does not spend GPU time on mipmap work for 60fps NV12 CVPixelBuffers,
+                    // and bypass Fade/Scale layers once the entry reveal finishes.
+                    child: Texture(
+                      textureId: id,
+                      filterQuality: FilterQuality.low,
                     ),
+                    builder: (context, child) {
+                      if (widget.videoReveal.value >= 1.0) return child!;
+                      final t = MiuixMotion.standardDecelerate.transform(
+                        widget.videoReveal.value.clamp(0.0, 1.0),
+                      );
+                      return Opacity(
+                        opacity: widget.videoReveal.value.clamp(0.0, 1.0),
+                        child: Transform.scale(
+                          scale: 1.03 - 0.03 * t,
+                          child: child,
+                        ),
+                      );
+                    },
                   ),
                 ),
               );

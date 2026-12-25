@@ -155,6 +155,7 @@ namespace
         std::atomic<uint32_t> fps{0};
         std::atomic<uint32_t> bitrateKbps{0};
         std::atomic<uint32_t> decodeTimeUs{0};
+        std::atomic<uint32_t> hostMaxGapMs{0};
         std::atomic<uint32_t> colorFlags{0};
         std::atomic<uint64_t> bytesRecvWindow{0};
         std::atomic<uint32_t> renderedFramesWindow{0};
@@ -863,6 +864,9 @@ namespace
 #endif
         bool needsVideoAfterLinkGap = false;
         int pendingPollMs = 1;
+        uint64_t lastHostCaptureUs = 0;
+        uint64_t hostGapWindowStartUs = 0;
+        uint32_t hostMaxGapUsWindow = 0;
 
         auto onRendered = [&](uint32_t rendered, uint32_t decUs, uint64_t renderedCaptureUs, bool resetIdrBackoff)
         {
@@ -1058,6 +1062,25 @@ namespace
             uint32_t decUs = 0;
             uint64_t renderedCaptureUs = 0;
             bool h264DecodeFailure = false;
+            if (frame.captureTimeUs > 0)
+            {
+                if (hostGapWindowStartUs == 0) hostGapWindowStartUs = frame.captureTimeUs;
+                if (lastHostCaptureUs > 0 && frame.captureTimeUs > lastHostCaptureUs)
+                {
+                    const uint64_t gapUs = frame.captureTimeUs - lastHostCaptureUs;
+                    if (gapUs < 250000ULL && gapUs > hostMaxGapUsWindow)
+                    {
+                        hostMaxGapUsWindow = static_cast<uint32_t>(gapUs);
+                    }
+                }
+                lastHostCaptureUs = frame.captureTimeUs;
+                if (frame.captureTimeUs >= hostGapWindowStartUs + 1000000ULL)
+                {
+                    ctx->hostMaxGapMs.store((hostMaxGapUsWindow + 500U) / 1000U, std::memory_order_relaxed);
+                    hostGapWindowStartUs = frame.captureTimeUs;
+                    hostMaxGapUsWindow = 0;
+                }
+            }
 #if defined(__ANDROID__) || defined(OSMIUM_IOS_CLIENT) || defined(OSMIUM_OHOS_CLIENT)
             if (discardIncompatibleFrame(frame.colorFlags, false)) continue;
             lastDecodableFrameMs = MobileTransport::NowMillis();
@@ -1809,6 +1832,25 @@ extern "C"
         outDiagnostics->lastTrafficAgeMs = ageMs(load(ctx->lastRecvAnyPktMs));
         outDiagnostics->lastVideoPacketAgeMs = ageMs(load(ctx->lastVideoChunkMs));
         outDiagnostics->lastRenderAgeMs = load(ctx->firstFrameRendered) ? ageMs(load(ctx->lastRenderedMs)) : -1;
+        return 1;
+    }
+
+    int32_t OsmiumMobile_GetPresentationMetrics(void* session, OsmiumMobilePresentationMetrics* outMetrics)
+    {
+        if (!session || !outMetrics) return 0;
+        auto* ctx = static_cast<MobileSessionContext*>(session);
+        std::memset(outMetrics, 0, sizeof(*outMetrics));
+        outMetrics->hostMaxGapMs = ctx->hostMaxGapMs.load(std::memory_order_relaxed);
+#if defined(OSMIUM_IOS_CLIENT)
+        osmium::mobile::AppleFrameSinkMetrics sinkMetrics{};
+        if (ctx->decoder.GetSinkMetrics(sinkMetrics))
+        {
+            outMetrics->presentedFps = sinkMetrics.presentedFps;
+            outMetrics->maxPresentGapMs = sinkMetrics.maxGapMs;
+            outMetrics->stutterPerSec = sinkMetrics.stutterPerSec;
+            outMetrics->overwrittenTotal = sinkMetrics.overwrittenTotal;
+        }
+#endif
         return 1;
     }
 

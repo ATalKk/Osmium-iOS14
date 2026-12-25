@@ -339,6 +339,11 @@ class SessionStatsSnapshot {
     this.bitrateKbps = 0,
     this.packetLossPercent = 0.0,
     this.decodeTimeMs = 0.0,
+    this.presentedFps = 0,
+    this.maxPresentGapMs = 0,
+    this.stutterPerSec = 0,
+    this.overwrittenFrames = 0,
+    this.hostMaxGapMs = 0,
     this.videoWidth = 0,
     this.videoHeight = 0,
     this.codecId = 0,
@@ -356,6 +361,11 @@ class SessionStatsSnapshot {
   final int bitrateKbps;
   final double packetLossPercent;
   final double decodeTimeMs;
+  final int presentedFps;
+  final int maxPresentGapMs;
+  final int stutterPerSec;
+  final int overwrittenFrames;
+  final int hostMaxGapMs;
   final int videoWidth;
   final int videoHeight;
   final int codecId;
@@ -374,6 +384,11 @@ class SessionStatsSnapshot {
         bitrateKbps: bitrateKbps,
         packetLossPercent: packetLossPercent,
         decodeTimeMs: decodeTimeMs,
+        presentedFps: presentedFps,
+        maxPresentGapMs: maxPresentGapMs,
+        stutterPerSec: stutterPerSec,
+        overwrittenFrames: overwrittenFrames,
+        hostMaxGapMs: hostMaxGapMs,
         videoWidth: videoWidth,
         videoHeight: videoHeight,
         codecId: codecId,
@@ -400,6 +415,10 @@ class SessionStatsSnapshot {
     required int bitrateKbps,
     required double packetLossPercent,
     required double decodeTimeMs,
+    int? presentedFps,
+    int? maxPresentGapMs,
+    int? stutterPerSec,
+    int? hostMaxGapMs,
   }) =>
       SessionStatsSnapshot(
         fps: fps,
@@ -407,6 +426,11 @@ class SessionStatsSnapshot {
         bitrateKbps: bitrateKbps,
         packetLossPercent: packetLossPercent,
         decodeTimeMs: decodeTimeMs,
+        presentedFps: presentedFps ?? this.presentedFps,
+        maxPresentGapMs: maxPresentGapMs ?? this.maxPresentGapMs,
+        stutterPerSec: stutterPerSec ?? this.stutterPerSec,
+        overwrittenFrames: overwrittenFrames,
+        hostMaxGapMs: hostMaxGapMs ?? this.hostMaxGapMs,
         videoWidth: videoWidth,
         videoHeight: videoHeight,
         codecId: codecId,
@@ -447,11 +471,16 @@ class SessionStatsAverager {
   double _bitrate = 0;
   double _loss = 0;
   double _decode = 0;
+  double _presentedFps = 0;
+  int _maxPresentGapMs = 0;
+  int _stutterPerSec = 0;
+  int _hostMaxGapMs = 0;
 
   void reset() {
     _held = null;
     _count = _rttCount = 0;
-    _fps = _rtt = _bitrate = _loss = _decode = 0;
+    _fps = _rtt = _bitrate = _loss = _decode = _presentedFps = 0;
+    _maxPresentGapMs = _stutterPerSec = _hostMaxGapMs = 0;
   }
 
   SessionStatsSnapshot add(SessionStatsSnapshot sample) {
@@ -464,6 +493,16 @@ class SessionStatsAverager {
     _bitrate += sample.bitrateKbps;
     _loss += sample.packetLossPercent;
     _decode += sample.decodeTimeMs;
+    _presentedFps += sample.presentedFps;
+    if (sample.maxPresentGapMs > _maxPresentGapMs) {
+      _maxPresentGapMs = sample.maxPresentGapMs;
+    }
+    if (sample.stutterPerSec > _stutterPerSec) {
+      _stutterPerSec = sample.stutterPerSec;
+    }
+    if (sample.hostMaxGapMs > _hostMaxGapMs) {
+      _hostMaxGapMs = sample.hostMaxGapMs;
+    }
     if (sample.rttMs > 0) {
       ++_rttCount;
       _rtt += sample.rttMs;
@@ -477,11 +516,16 @@ class SessionStatsAverager {
         bitrateKbps: (_bitrate / _count).round(),
         packetLossPercent: _loss / _count,
         decodeTimeMs: _decode / _count,
+        presentedFps: (_presentedFps / _count).round(),
+        maxPresentGapMs: _maxPresentGapMs,
+        stutterPerSec: _stutterPerSec,
+        hostMaxGapMs: _hostMaxGapMs,
       );
       _held = held;
       _windowStart = now;
       _count = _rttCount = 0;
-      _fps = _rtt = _bitrate = _loss = _decode = 0;
+      _fps = _rtt = _bitrate = _loss = _decode = _presentedFps = 0;
+      _maxPresentGapMs = _stutterPerSec = _hostMaxGapMs = 0;
     }
     return sample.withReadouts(
       fps: held.fps,
@@ -489,6 +533,10 @@ class SessionStatsAverager {
       bitrateKbps: held.bitrateKbps,
       packetLossPercent: held.packetLossPercent,
       decodeTimeMs: held.decodeTimeMs,
+      presentedFps: held.presentedFps,
+      maxPresentGapMs: held.maxPresentGapMs,
+      stutterPerSec: held.stutterPerSec,
+      hostMaxGapMs: held.hostMaxGapMs,
     );
   }
 }

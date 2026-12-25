@@ -434,7 +434,7 @@ private final class OsmiumVideoTexture: NSObject, FlutterTexture {
     }
     framePending = true
     frameLock.unlock()
-    DispatchQueue.main.async { [weak self] in
+    DispatchQueue.main.async(qos: .userInteractive) { [weak self] in
       guard let self else { return }
       self.frameLock.lock()
       self.framePending = false
@@ -447,7 +447,12 @@ private final class OsmiumVideoTexture: NSObject, FlutterTexture {
     frameLock.lock()
     let id = surfaceId
     frameLock.unlock()
-    return OsmiumMac_CopyPixelBuffer(id).map { Unmanaged.passRetained($0) }
+    var hasMore: Int32 = 0
+    let buffer = OsmiumMac_CopyPixelBufferEx(id, &hasMore)
+    if hasMore != 0 {
+      frameReady()
+    }
+    return buffer.map { Unmanaged.passRetained($0) }
   }
 
   func close() {

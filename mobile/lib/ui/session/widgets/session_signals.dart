@@ -240,6 +240,11 @@ class SessionSignals {
       a.bitrateKbps == b.bitrateKbps &&
       a.packetLossPercent == b.packetLossPercent &&
       a.decodeTimeMs == b.decodeTimeMs &&
+      a.presentedFps == b.presentedFps &&
+      a.maxPresentGapMs == b.maxPresentGapMs &&
+      a.stutterPerSec == b.stutterPerSec &&
+      a.overwrittenFrames == b.overwrittenFrames &&
+      a.hostMaxGapMs == b.hostMaxGapMs &&
       a.videoWidth == b.videoWidth &&
       a.videoHeight == b.videoHeight &&
       a.codecId == b.codecId &&

@@ -63,6 +63,15 @@ typedef struct OsmiumMobileSessionDiagnostics
     int32_t lastRenderAgeMs;
 } OsmiumMobileSessionDiagnostics;
 
+typedef struct OsmiumMobilePresentationMetrics
+{
+    uint32_t presentedFps;
+    uint32_t maxPresentGapMs;
+    uint32_t stutterPerSec;
+    uint32_t overwrittenTotal;
+    uint32_t hostMaxGapMs;
+} OsmiumMobilePresentationMetrics;
+
 typedef struct OsmiumMobileGamepadState
 {
     uint8_t controllerIndex;
@@ -282,6 +291,10 @@ OSMIUM_MOBILE_API void OsmiumMobile_RequestRecoveryKeyframe(void* session);
 OSMIUM_MOBILE_API int32_t OsmiumMobile_GetSessionDiagnostics(
     void* session,
     OsmiumMobileSessionDiagnostics* outDiagnostics);
+
+OSMIUM_MOBILE_API int32_t OsmiumMobile_GetPresentationMetrics(
+    void* session,
+    OsmiumMobilePresentationMetrics* outMetrics);
 
 OSMIUM_MOBILE_API int32_t OsmiumMobile_PollEvent(
     void* session,

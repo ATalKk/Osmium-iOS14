@@ -68,6 +68,25 @@ jobs:
             build/ios/iphoneos/Runner.app \
             --report build/ios14-compatibility-report.txt
 
+      - name: Run native low-latency VideoToolbox & frame-pacer verification
+        run: |
+          set -euo pipefail
+          test_bin="$RUNNER_TEMP/test_ios_lowlatency"
+          clang++ -std=c++20 -O2 -fobjc-arc -DOSMIUM_IOS_CLIENT=1 \
+            -I ../mac/macos/engine \
+            -I ../mac/macos/engine/compat \
+            -I android/app/src/main/cpp \
+            -I ../native/osmium-engine/include \
+            ../scripts/test_ios_lowlatency.mm \
+            ../mac/macos/engine/AppleVideoDecoder.mm \
+            -framework VideoToolbox \
+            -framework CoreMedia \
+            -framework CoreVideo \
+            -framework CoreImage \
+            -framework Foundation \
+            -o "$test_bin"
+          "$test_bin" | tee build/lowlatency-benchmark-report.txt
+
       - name: Package TrollStore and Unsigned IPAs
         run: |
           set -euo pipefail
@@ -124,10 +143,11 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Osmium-iOS14-1.4.0-LowLatency-IPAs
+          name: Osmium-iOS14-1.4.0-LowLatencyV2-IPAs
           path: |
             mobile/build/Osmium-iOS14-1.4.0-TrollStore.ipa
             mobile/build/Osmium-iOS14-1.4.0-unsigned.ipa
             mobile/build/ios14-compatibility-report.txt
+            mobile/build/lowlatency-benchmark-report.txt
             mobile/pubspec.lock
           if-no-files-found: warn
