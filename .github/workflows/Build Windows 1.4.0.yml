@@ -1,0 +1,124 @@
+name: Build Windows x64 1.4.0 (Super Screen + VDD Fix)
+
+on:
+  push:
+    branches:
+      - win-1.4.0
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_CONFIGURATION: Release
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build-win-x64:
+    name: Build Osmium Windows x64 v1.4.0
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare FFmpeg SDK (x64)
+        shell: pwsh
+        run: |
+          & scripts/setup-ffmpeg.ps1 -Arch x64
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
+
+      - name: Restore and build OsmiumVdd (with VRAM/thread leak fix)
+        shell: pwsh
+        run: |
+          msbuild native\osmium-vdd\OsmiumVdd.vcxproj /restore /m /p:Configuration=$env:BUILD_CONFIGURATION /p:Platform=x64
+
+      - name: Build OsmiumEngine (with Super Screen fixes)
+        shell: pwsh
+        run: |
+          msbuild native\osmium-engine\OsmiumEngine.vcxproj /m /p:Configuration=$env:BUILD_CONFIGURATION /p:Platform=x64
+
+      - name: Verify native runtime outputs
+        shell: pwsh
+        run: |
+          $outDir = "native\bin\x64\$($env:BUILD_CONFIGURATION)"
+          $requiredFiles = @(
+              "OsmiumEngine.dll",
+              "SDL3.dll",
+              "avcodec-62.dll",
+              "avutil-60.dll",
+              "swscale-9.dll",
+              "swresample-6.dll",
+              "gamecontrollerdb.txt",
+              "drivers\osmium_vdd\OsmiumVdd.dll",
+              "drivers\osmium_vdd\OsmiumVdd.inf",
+              "drivers\osmium_vdd\osmiumvdd.cat",
+              "drivers\usbip2_ude\usbip2_ude.sys"
+          )
+          foreach ($rel in $requiredFiles) {
+              $full = Join-Path $outDir $rel
+              if (-not (Test-Path $full)) {
+                  Write-Output "::error::Missing native runtime file: $full"
+                  exit 1
+              }
+              Write-Output "Verified $full"
+          }
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Osmium.App (win-x64)
+        shell: pwsh
+        run: |
+          dotnet build src\Osmium.App\Osmium.App.csproj -c $env:BUILD_CONFIGURATION /p:Platform="x64" /p:RuntimeIdentifier="win-x64"
+
+      - name: Prepare and package Portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outputDir = (dotnet msbuild src/Osmium.App/Osmium.App.csproj -nologo -getProperty:TargetDir `
+              "/p:Configuration=$env:BUILD_CONFIGURATION" "/p:Platform=x64" "/p:RuntimeIdentifier=win-x64").Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outputDir -PathType Container)) {
+              throw "Failed to locate Osmium.App output directory: $outputDir"
+          }
+          Write-Host "Build output directory: $outputDir"
+
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          & .\scripts\prepare-windows-update.ps1 -AppDirectory $outputDir -Runtime "win-x64" -Version "1.4.0.0" -BuildId $shortSha -Configuration $env:BUILD_CONFIGURATION
+
+          $stageDir = Join-Path $env:RUNNER_TEMP "osmium-portable-x64"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          Copy-Item -Path $outputDir -Destination $stageDir -Recurse -Force
+
+          Get-ChildItem -Path $stageDir -Recurse -File | Where-Object {
+              $_.Extension -in '.pdb', '.lib', '.exp', '.xml'
+          } | Remove-Item -Force
+          Get-ChildItem -Path $stageDir -Directory -Filter 'BuildHost-*' | Remove-Item -Recurse -Force
+          Get-ChildItem -Path $stageDir -Recurse -Directory -Filter 'obj' | Remove-Item -Recurse -Force
+
+          foreach ($rel in @("Osmium.exe", "Osmium-cli.exe", "OsmiumEngine.dll", "drivers\osmium_vdd\OsmiumVdd.dll", "drivers\osmium_vdd\osmiumvdd.cat")) {
+              if (-not (Test-Path (Join-Path $stageDir $rel))) {
+                  throw "Missing required portable file: $rel"
+              }
+          }
+
+          $outZipDir = Join-Path $env:GITHUB_WORKSPACE "dist"
+          New-Item -ItemType Directory -Force -Path $outZipDir | Out-Null
+          $zipPath = Join-Path $outZipDir "Osmium-Portable-win-x64-v1.4.0.0-${shortSha}.zip"
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+          Get-Item $zipPath | Select-Object Name, @{N='Size_MB';E={[math]::Round($_.Length/1MB,1)}} | Format-Table -AutoSize
+
+      - name: Upload Portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Osmium-Windows-x64-v1.4.0-Portable
+          path: dist/Osmium-Portable-win-x64-*.zip
+          if-no-files-found: error
