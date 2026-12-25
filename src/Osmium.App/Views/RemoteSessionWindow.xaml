@@ -131,11 +131,6 @@
                                    FontWeight="SemiBold"
                                    Foreground="#FFF8FAFC"
                                    IsHitTestVisible="False" />
-                        <TextBlock x:Name="OsdHttpText"
-                                   FontSize="11"
-                                   Foreground="#FFF1F5F9"
-                                   Visibility="Collapsed"
-                                   IsHitTestVisible="False" />
                         <TextBlock x:Name="OsdLatencyText"
                                    FontSize="11"
                                    Foreground="#FFF1F5F9"

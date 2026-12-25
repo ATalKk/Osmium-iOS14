@@ -104,7 +104,6 @@ Future<String?> showOsmiumTextInput(
   required String title,
   String initial = '',
   String placeholder = '',
-  String? helperText,
   String? confirmLabel,
   int? maxLength,
   bool obscure = false,
@@ -118,7 +117,6 @@ Future<String?> showOsmiumTextInput(
       title: title,
       initial: initial,
       placeholder: placeholder,
-      helperText: helperText,
       confirmLabel: confirmLabel ?? ctx.l10n.actionConfirm,
       maxLength: maxLength,
       obscure: obscure,
@@ -133,7 +131,6 @@ class _TextInputSheet extends StatefulWidget {
     required this.title,
     required this.initial,
     required this.placeholder,
-    required this.helperText,
     required this.confirmLabel,
     required this.maxLength,
     required this.obscure,
@@ -144,7 +141,6 @@ class _TextInputSheet extends StatefulWidget {
   final String title;
   final String initial;
   final String placeholder;
-  final String? helperText;
   final String confirmLabel;
   final int? maxLength;
   final bool obscure;
@@ -211,11 +207,6 @@ class _TextInputSheetState extends State<_TextInputSheet> {
             ],
             onSubmitted: (_) => _submit(),
           ),
-          if (widget.helperText case final text?)
-            OsmiumText(
-              text,
-              style: TextStyle(fontSize: 12, color: OsmiumMacTheme.secondaryText(context)),
-            ),
           if (_error != null)
             OsmiumText(
               _error!,

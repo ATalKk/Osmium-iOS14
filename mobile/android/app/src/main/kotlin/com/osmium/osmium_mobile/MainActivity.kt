@@ -62,7 +62,6 @@ class MainActivity : FlutterActivity() {
     private var initialDeepLink: String? = null
     private var deepLinkSink: EventChannel.EventSink? = null
     private var vpnStatus: VpnStatusStream? = null
-    private var lanNetworks: LanNetworks? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -233,7 +232,6 @@ class MainActivity : FlutterActivity() {
                 inputBridge.emitSurfaceChanged(handleId)
             }
         }
-        lanNetworks = LanNetworks(applicationContext)
 
         EventChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -719,8 +717,6 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        lanNetworks?.close()
-        lanNetworks = null
         vpnStatus?.close()
         vpnStatus = null
         super.cleanUpFlutterEngine(flutterEngine)

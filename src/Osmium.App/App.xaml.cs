@@ -133,11 +133,6 @@ public partial class App : Application
         CurrentApp = this;
         InitializeComponent();
         UnhandledException += OnAppUnhandledException;
-        if (StartupWindowsUpdate.StartupOffer != null)
-        {
-            InitializeUpdateAppearance();
-            return;
-        }
         Engine = new EngineService();
         LocalizationService.Initialize(Engine.SettingsService.Settings.Language);
         try
@@ -182,11 +177,6 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        if (StartupWindowsUpdate.StartupOffer is { } offer)
-        {
-            LaunchStartupUpdate(offer);
-            return;
-        }
         Helpers.StartupHelper.SyncExecutablePathIfEnabled();
         var window = new MainWindow();
         MainWindowInstance = window;

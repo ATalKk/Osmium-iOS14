@@ -393,7 +393,6 @@ class AccountDeviceDto {
     this.activeSessionId,
     this.controllerUserName,
     this.controllerDeviceId,
-    this.controllerUserId,
     this.lastActiveAt = 0,
   });
 
@@ -418,7 +417,6 @@ class AccountDeviceDto {
   final String? activeSessionId;
   final String? controllerUserName;
   final String? controllerDeviceId;
-  final String? controllerUserId;
   final int lastActiveAt;
 
   bool get isComputerDevice {
@@ -509,8 +507,6 @@ class AccountDeviceDto {
       controllerDeviceId:
           (json['controller_device_id'] ?? json['controllerDeviceId'])
               as String?,
-      controllerUserId:
-          (json['controller_user_id'] ?? json['controllerUserId']) as String?,
       lastActiveAt: parseTimestamp(
         json['last_active_at'] ?? json['lastActiveAt'],
       ),

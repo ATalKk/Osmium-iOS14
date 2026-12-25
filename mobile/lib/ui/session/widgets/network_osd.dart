@@ -123,11 +123,7 @@ class _NetworkOsdState extends State<NetworkOsd> {
                   children: [
                     Expanded(
                       child: Text(
-                        switch ((shown.relayProtocol, shown.signalProtocol)) {
-                          (final String v, _) => strings.osdRelayProtocol(v),
-                          (_, final String v) => strings.osdSignalProtocol(v),
-                          _ => strings.networkOsdTitle,
-                        },
+                        strings.networkOsdTitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: titleStyle,

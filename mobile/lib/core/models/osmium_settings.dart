@@ -116,7 +116,6 @@ class OsmiumSettings {
     this.connectionMode = RemoteConnectionMode.auto,
     this.automaticRelayFallback = true,
     this.enableIpv6Direct = false,
-    this.bypassLocalProxy = true,
     this.conservativeNatPunch = false,
     this.signalingServerOverride = '',
     this.osdLevel = OsdLevel.off,
@@ -254,7 +253,6 @@ class OsmiumSettings {
   /// Legacy view used by the connection pipeline.
   bool get relayOnly => connectionMode == RemoteConnectionMode.relayOnly;
   final bool enableIpv6Direct;
-  final bool bypassLocalProxy;
   final bool conservativeNatPunch;
   final String signalingServerOverride;
   final OsdLevel osdLevel;
@@ -330,7 +328,6 @@ class OsmiumSettings {
     RemoteConnectionMode? connectionMode,
     bool? automaticRelayFallback,
     bool? enableIpv6Direct,
-    bool? bypassLocalProxy,
     bool? conservativeNatPunch,
     String? signalingServerOverride,
     OsdLevel? osdLevel,
@@ -395,7 +392,6 @@ class OsmiumSettings {
       connectionMode: connectionMode ?? this.connectionMode,
       automaticRelayFallback: automaticRelayFallback ?? this.automaticRelayFallback,
       enableIpv6Direct: enableIpv6Direct ?? this.enableIpv6Direct,
-      bypassLocalProxy: bypassLocalProxy ?? this.bypassLocalProxy,
       conservativeNatPunch: conservativeNatPunch ?? this.conservativeNatPunch,
       signalingServerOverride:
           signalingServerOverride ?? this.signalingServerOverride,
@@ -463,7 +459,6 @@ class OsmiumSettings {
     'relayOnly': relayOnly,
     'connectionMode': connectionMode.name,
     'enableIpv6Direct': enableIpv6Direct,
-    'bypassLocalProxy': bypassLocalProxy,
     'conservativeNatPunch': conservativeNatPunch,
     'signalingServerOverride': signalingServerOverride,
     'osdLevel': osdLevel.index,
@@ -629,7 +624,6 @@ class OsmiumSettings {
       connectionMode: _connectionModeFromJson(json),
       automaticRelayFallback: json['automaticRelayFallback'] != false,
       enableIpv6Direct: json['enableIpv6Direct'] == true,
-      bypassLocalProxy: json['bypassLocalProxy'] != false,
       conservativeNatPunch: json['conservativeNatPunch'] == true,
       signalingServerOverride:
           (json['signalingServerOverride'] ?? '').toString().trim(),

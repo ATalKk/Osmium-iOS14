@@ -399,10 +399,6 @@ public delegate int OsmiumHostDriverConfirmDelegate(int actionType);
 public delegate void OsmiumAuxDataDelegate(IntPtr data, int length);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate int OsmiumHostVideoFrameDelegate(IntPtr data, int length, int codecId, int isKeyFrame,
-    int width, int height, int colorFlags, ulong captureTimeUs);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int OsmiumRelaySendDelegate(IntPtr data, int length, int isDroppable);
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
@@ -424,7 +420,6 @@ public struct OsmiumHostCallbacks
     public IntPtr OnLog;
     public IntPtr OnConfirmDriverAction;
     public IntPtr OnAuxData;
-    public IntPtr OnVideoFrame;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
@@ -636,10 +631,6 @@ public static partial class NativeMethods
     [LibraryImport(DllName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial void Osmium_EnableVideoRecovery(IntPtr transport);
-
-    [LibraryImport(DllName)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void Osmium_ConfigureMainlandP2p(IntPtr transport, int hint);
 
     [LibraryImport(DllName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

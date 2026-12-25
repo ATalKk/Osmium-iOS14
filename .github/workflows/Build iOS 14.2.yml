@@ -82,7 +82,7 @@ jobs:
                 codesign --remove-signature "$bundle"
               fi
             done
-          ipa_unsigned="$PWD/build/Osmium-iOS14-unsigned.ipa"
+          ipa_unsigned="$PWD/build/Osmium-iOS14-1.4.0-unsigned.ipa"
           ditto -c -k --norsrc --keepParent "$stage_unsigned/Payload" "$ipa_unsigned"
           unzip -tq "$ipa_unsigned"
 
@@ -116,7 +116,7 @@ jobs:
           codesign -f -s - --entitlements "$entitlements" "$stage_ts/Payload/Runner.app"
           codesign -d --entitlements - "$stage_ts/Payload/Runner.app"
 
-          ipa_ts="$PWD/build/Osmium-iOS14-TrollStore.ipa"
+          ipa_ts="$PWD/build/Osmium-iOS14-1.4.0-TrollStore.ipa"
           ditto -c -k --norsrc --keepParent "$stage_ts/Payload" "$ipa_ts"
           unzip -tq "$ipa_ts"
 
@@ -124,10 +124,10 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Osmium-iOS14-IPAs
+          name: Osmium-iOS14-1.4.0-Compat131-IPAs
           path: |
-            mobile/build/Osmium-iOS14-TrollStore.ipa
-            mobile/build/Osmium-iOS14-unsigned.ipa
+            mobile/build/Osmium-iOS14-1.4.0-TrollStore.ipa
+            mobile/build/Osmium-iOS14-1.4.0-unsigned.ipa
             mobile/build/ios14-compatibility-report.txt
             mobile/pubspec.lock
           if-no-files-found: warn

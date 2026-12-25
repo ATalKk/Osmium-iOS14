@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:osmium_network/lan_socket.dart';
 
 import 'package:osmium_mobile/core/constants/osmium_constants.dart';
 import 'package:osmium_mobile/core/models/account_models.dart';
@@ -172,7 +171,6 @@ class AppController extends ChangeNotifier {
       defaultDeviceName: hardwareName,
     );
     _settings = await settingsRepo.loadSettings();
-    LanSocket.setBypassLocalProxy(_settings.bypassLocalProxy);
     final normalizedOverride = SignalingClient.normalizeServerOverride(
       _settings.signalingServerOverride,
     );
@@ -645,7 +643,6 @@ class AppController extends ChangeNotifier {
     final serverChanged =
         effective.signalingServerUrl != _settings.signalingServerUrl;
     _settings = effective;
-    LanSocket.setBypassLocalProxy(effective.bypassLocalProxy);
     if (serverChanged) {
       _resetAccountLists();
       accountService.setApiBaseUrl(
@@ -1041,8 +1038,8 @@ class AppController extends ChangeNotifier {
     });
   }
 
-  void forceDisconnectDevice(AccountDeviceDto device) {
-    signaling.sendForceDisconnect(device);
+  void forceDisconnectDevice(String deviceId) {
+    signaling.sendForceDisconnect(deviceId);
   }
 
   Future<({bool ok, String message})> executeRemotePowerAction(

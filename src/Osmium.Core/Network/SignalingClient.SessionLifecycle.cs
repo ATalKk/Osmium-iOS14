@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net.WebSockets;
 
 namespace Osmium.Core.Network;
 
@@ -24,7 +25,7 @@ public sealed partial class SignalingClient
         return _liveSessions.Where(entry => entry.Value.Scope == scope).Select(entry => entry.Key).Take(64).ToArray();
     }
 
-    private async Task SendSessionEndNoticeAsync(HttpsSignalChannel? ws, SessionEndNotice notice)
+    private async Task SendSessionEndNoticeAsync(ClientWebSocket? ws, SessionEndNotice notice)
     {
         if (!_isTransportRegistered || ws != _ws || notice.Server != _serverUrl || notice.Device != _deviceId)
             return;
@@ -44,7 +45,7 @@ public sealed partial class SignalingClient
             _pendingSessionEnds.TryRemove(new KeyValuePair<string, SessionEndNotice>(notice.SessionId, notice));
     }
 
-    private async Task FlushSessionEndsAsync(HttpsSignalChannel? ws)
+    private async Task FlushSessionEndsAsync(ClientWebSocket? ws)
     {
         long now = Environment.TickCount64;
         foreach (var entry in _pendingSessionEnds)
@@ -58,7 +59,7 @@ public sealed partial class SignalingClient
         }
     }
 
-    private async Task RestoreSessionStateAsync(HttpsSignalChannel? ws)
+    private async Task RestoreSessionStateAsync(ClientWebSocket? ws)
     {
         await FlushSessionEndsAsync(ws);
         if (!_isTransportRegistered || ws != _ws) return;

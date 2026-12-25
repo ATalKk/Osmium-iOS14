@@ -1,9 +1,5 @@
 -keepattributes SourceFile,LineNumberTable
 
--keep,allowoptimization class com.osmium.osmium_mobile.LanNetworks {
-    native <methods>;
-}
-
 -keep,allowoptimization class com.osmium.osmium_mobile.VideoSurfaceBridge {
     native <methods>;
 }

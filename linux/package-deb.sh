@@ -89,7 +89,7 @@ Installed-Size: $installed_size
 Depends: $depends
 Recommends: gnome-keyring, libgl1-mesa-dri, zenity | kdialog, xdg-desktop-portal, pipewire, xclip
 Suggests: xdg-desktop-portal-gnome | xdg-desktop-portal-kde
-Homepage: https://www.osmium.org.cn
+Homepage: https://www.osmiumremote.org
 Description: Osmium remote desktop
  Remote desktop assistance and game streaming for Ubuntu.
 CONTROL

@@ -1737,13 +1737,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get conservativePunching => '保守打洞模式';
 
   @override
-  String get bypassLocalProxy => '绕过本地代理';
-
-  @override
-  String get bypassLocalProxyHint =>
-      '局域网直连优先使用Wi-Fi或有线网络。若仍无法连接，请在VPN中允许访问局域网。';
-
-  @override
   String get ipv6Direct => 'IPv6直连';
 
   @override
@@ -1783,16 +1776,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get networkOsd => '网络状态OSD';
-
-  @override
-  String osdSignalProtocol(String protocol) {
-    return '信令$protocol';
-  }
-
-  @override
-  String osdRelayProtocol(String protocol) {
-    return '中继$protocol';
-  }
 
   @override
   String get networkOsdTitle => '网络状态';
@@ -1908,9 +1891,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get emailCode => '邮箱验证码';
-
-  @override
-  String get emailCodeSpamHint => '若未收到验证码邮件，请检查垃圾箱。';
 
   @override
   String get signInPassword8128Characters => '登录密码（8-128位）';
@@ -2117,7 +2097,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String serverAddressHint(Object url) {
-    return '留空使用默认官方服 ($url)，支持HTTPS地址或域名。';
+    return '留空使用默认官方服 ($url)，支持 wss://、ws://、https://、http:// 或域名。';
   }
 
   @override

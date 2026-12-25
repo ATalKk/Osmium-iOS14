@@ -653,7 +653,6 @@ public sealed partial class P2PCoordinator : IDisposable
                     aesKey ??= DeriveSessionAesKey(hostEcdh, clientPubBytes, sessionToken);
 
                     NativeMethods.Osmium_SetNatPunchConservative(_settings.Settings.ConservativeNatPunch ? 1 : 0);
-                    ConfigureMainlandP2p(transport, bridge);
                     NativeMethods.Osmium_SetTransportPunchHint(transport, bridge.PunchDelayMs,
                         bridge.SamePublicNetwork ? 1 : 0);
                     if (audioTransport != IntPtr.Zero)
@@ -773,7 +772,7 @@ public sealed partial class P2PCoordinator : IDisposable
                                 {
                                     try
                                     {
-                                        if (!audioFbTcs.Task.IsCompleted)
+                                        if (!skipDirectAudio || string.IsNullOrWhiteSpace(bridge.AudioRelayToken))
                                         {
                                             await _signaling.SendRelayFallbackAsync(sidForAudio, "audio");
                                         }
@@ -783,20 +782,34 @@ public sealed partial class P2PCoordinator : IDisposable
                                     }
 
                                     RelayFallbackEventArgs? allocation = null;
-                                    try
+                                    string arToken = bridge.AudioRelayToken;
+                                    string arPath = string.IsNullOrWhiteSpace(bridge.AudioRelayPath)
+                                        ? "/relay-audio"
+                                        : bridge.AudioRelayPath;
+                                    if (string.IsNullOrWhiteSpace(arToken))
                                     {
-                                        allocation = await _signaling.WaitForRelayAllocationAsync(
-                                            audioFbTcs.Task, sidForAudio, "audio", audioCt);
-                                    }
-                                    catch
-                                    {
+                                        try
+                                        {
+                                            var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                                audioFbTcs.Task, sidForAudio, "audio", audioCt);
+                                            arToken = rf.AudioRelayToken;
+                                            if (!string.IsNullOrWhiteSpace(rf.AudioRelayPath))
+                                                arPath = rf.AudioRelayPath;
+                                        }
+                                        catch
+                                        {
+                                        }
                                     }
 
-                                    if (allocation != null && !string.IsNullOrWhiteSpace(allocation.AudioRelayToken) && !audioCt.IsCancellationRequested)
+                                    if (!string.IsNullOrWhiteSpace(arToken) && !audioCt.IsCancellationRequested)
                                     {
+                                        string sigNorm = SignalingClient.NormalizeServerUrl(
+                                            _settings.Settings.SignalingServerUrl);
+                                        var relayUri = CloudRelayTransport.BuildRelayUri(
+                                            sigNorm, arPath, sidForAudio, "host", arToken);
                                         var aRelay = new CloudRelayTransport(audioTxLocal, "Audio Relay", _log);
                                         bool relayOk = await aRelay.ConnectAndBindAsync(
-                                            audioSessionToken, 2, GetEffectiveRelayConnectTimeoutMs(), audioCt, _signaling,
+                                            relayUri, audioSessionToken, 2, GetEffectiveRelayConnectTimeoutMs(), audioCt, _signaling,
                                             allocation, canOpen: CanUseAudioRelay);
                                         if (relayOk && !audioCt.IsCancellationRequested)
                                         {
@@ -813,7 +826,7 @@ public sealed partial class P2PCoordinator : IDisposable
                                             }
 
                                             aReady = true;
-                                            _log.Info($"Host independent audio connected via {allocation.AudioRelayPath}");
+                                            _log.Info($"Host independent audio connected via {arPath}");
                                         }
                                         else
                                         {
@@ -939,7 +952,7 @@ public sealed partial class P2PCoordinator : IDisposable
 
                         try
                         {
-                            if (!relayFallbackTcs.Task.IsCompleted)
+                            if (string.IsNullOrWhiteSpace(bridge.RelayToken) && !relayFallbackTcs.Task.IsCompleted)
                             {
                                 await _signaling.SendRelayFallbackAsync(args.SessionId);
                             }
@@ -949,20 +962,30 @@ public sealed partial class P2PCoordinator : IDisposable
                         }
 
                         RelayFallbackEventArgs? allocation = null;
-                        try
+                        string rToken = bridge.RelayToken;
+                        string rPath = string.IsNullOrWhiteSpace(bridge.RelayPath) ? "/relay" : bridge.RelayPath;
+                        if (string.IsNullOrWhiteSpace(rToken))
                         {
-                            allocation = await _signaling.WaitForRelayAllocationAsync(
-                                relayFallbackTcs.Task, args.SessionId, "video", lifetime);
-                        }
-                        catch
-                        {
+                            try
+                            {
+                                var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                    relayFallbackTcs.Task, args.SessionId, "video", lifetime);
+                                rToken = rf.RelayToken;
+                                if (!string.IsNullOrWhiteSpace(rf.RelayPath)) rPath = rf.RelayPath;
+                            }
+                            catch
+                            {
+                            }
                         }
 
-                        if (allocation == null || string.IsNullOrWhiteSpace(allocation.RelayToken)) return false;
+                        if (string.IsNullOrWhiteSpace(rToken)) return false;
 
                         hostRelay?.Dispose();
+                        string sigNorm = SignalingClient.NormalizeServerUrl(_settings.Settings.SignalingServerUrl);
+                        var relayUri =
+                            CloudRelayTransport.BuildRelayUri(sigNorm, rPath, args.SessionId, "host", rToken);
                         hostRelay = new CloudRelayTransport(transport, "Relay", _log);
-                        bool relayOk = await hostRelay.ConnectAndBindAsync(sessionToken, 2,
+                        bool relayOk = await hostRelay.ConnectAndBindAsync(relayUri, sessionToken, 2,
                             GetEffectiveRelayConnectTimeoutMs(), lifetime, _signaling, allocation);
                         if (!relayOk)
                         {
@@ -1015,12 +1038,9 @@ public sealed partial class P2PCoordinator : IDisposable
                     bool effectiveKcp = !args.FileTransferOnly && bridge.KcpEnabled && transportRoute != 4 && GetEffectiveKcpAllowed();
                     NativeMethods.Osmium_SetTransportKcpEnabled(transport, effectiveKcp ? 1 : 0);
 
-                    int hostAuthTimeoutMs = transportRoute switch
-                    {
-                        4 => 12000,
-                        3 when bridge.MainlandP2p && hostRelayAllowed => 1300,
-                        _ => relayFallbackTcs.Task.IsCompleted ? 2500 : 5500
-                    };
+                    int hostAuthTimeoutMs = transportRoute == 4
+                        ? 12000
+                        : (relayFallbackTcs.Task.IsCompleted ? 2500 : 5500);
                     lifetime.ThrowIfCancellationRequested();
                     int authOk = NativeMethods.Osmium_WaitClientAuthHost(
                         transport,
@@ -1195,12 +1215,9 @@ public sealed partial class P2PCoordinator : IDisposable
                     ch.HandleIncomingPacket(copy);
                 };
 
-                OsmiumHostVideoFrameDelegate? mediaVideo = hostWebRtc == null ? null :
-                    (data, length, codecId, isKeyFrame, width, height, colorFlags, captureTimeUs) =>
-                        hostWebRtc.TrySendEncodedVideoFrame(data, length, codecId, isKeyFrame, width, height, colorFlags, captureTimeUs);
                 startingCallbacks = new HostCallbacks(
                     (in OsmiumHostStats stats) => RecordHostVideoStats(args.SessionId, in stats),
-                    ended, auxData, confirmDriver, mediaVideo);
+                    ended, auxData, confirmDriver);
                 var callbacks = startingCallbacks.ToNative();
 
                 if (!EffectiveAllowRemoteControl)
@@ -1324,10 +1341,9 @@ public sealed partial class P2PCoordinator : IDisposable
                     lifetime.ThrowIfCancellationRequested();
                     _activeHostRecovery = !relayOnly && hostRelayAllowed && transportRoute != 1
                         ? new DirectRelayRecovery(_signaling, _log, args.SessionId,
-                            sessionToken,
+                            SignalingClient.NormalizeServerUrl(_settings.Settings.SignalingServerUrl), sessionToken,
                             transport, 2, GetEffectiveRelayConnectTimeoutMs(),
-                            hasExistingRelay: () => hostRelay?.ConnectionInfo != null,
-                            pendingOffer: hostRelay == null ? relayFallbackTcs.Task : null)
+                            hasExistingRelay: () => hostRelay?.ConnectionInfo != null)
                         : null;
                     _activeHostHandle = hostHandle;
                     _hostCallbacks = startingCallbacks;

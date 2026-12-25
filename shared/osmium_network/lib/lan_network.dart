@@ -9,7 +9,6 @@ import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 
 import 'lan_native.dart';
-import 'lan_socket.dart';
 
 enum LanError {
   address,
@@ -305,7 +304,6 @@ class LanNetwork {
           ..setAll(0, _magic)
           ..[8] = 1
           ..setAll(9, randomBytes(16));
-        LanSocket.bindDatagram(bound);
         bound.writeEventsEnabled = false;
         bound.broadcastEnabled = true;
         sub = bound.listen((event) {

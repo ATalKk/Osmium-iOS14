@@ -1,3 +1,4 @@
+using System.Net.WebSockets;
 using System.Text.Json;
 
 namespace Osmium.Core.Network;
@@ -18,9 +19,9 @@ public sealed partial class SignalingClient
     public Action<RemoteUpdateRequest>? RemoteUpdateRequested { private get; set; }
 
     private bool CanReceiveRemoteUpdate => RemoteUpdateRequested != null &&
-        _serverUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        _serverUrl.StartsWith("wss://", StringComparison.OrdinalIgnoreCase);
 
-    private void ReceiveRemoteUpdate(HttpsSignalChannel socket, JsonElement message)
+    private void ReceiveRemoteUpdate(ClientWebSocket socket, JsonElement message)
     {
         var handler = RemoteUpdateRequested;
         if (handler == null || !CanReceiveRemoteUpdate || !IsAccountAuthenticated ||
@@ -36,7 +37,7 @@ public sealed partial class SignalingClient
         string requestId = id.GetString()!;
         string token = _ltoken;
         string deviceId = _deviceId;
-        bool IsCurrent() => token.Length != 0 && ReferenceEquals(socket, _ws) && socket.Open &&
+        bool IsCurrent() => token.Length != 0 && ReferenceEquals(socket, _ws) && socket.State == WebSocketState.Open &&
             IsAccountAuthenticated && _ltoken == token && _deviceId == deviceId &&
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < expiresAt;
 

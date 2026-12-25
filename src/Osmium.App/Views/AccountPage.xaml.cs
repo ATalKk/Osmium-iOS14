@@ -250,7 +250,6 @@ public sealed partial class AccountPage : Page
         AuthConfirmPasswordBox.PlaceholderText = LocalizationService.GetString("Acc_ConfirmPasswordPlaceholder");
 
         RowAuthOtp.Title = LocalizationService.GetString("Acc_RowOtp");
-        RowAuthOtp.Description = LocalizationService.GetString("Acc_EmailCodeSpamHint");
         AuthOtpBox.PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder");
 
         BtnWizardBackText.Text = LocalizationService.GetString("Acc_WizardBackBtn");

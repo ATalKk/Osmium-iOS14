@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
-import 'package:osmium_network/https_channel.dart';
-import 'package:osmium_network/mainland_p2p_monitor.dart';
 import 'package:osmium_mobile/core/constants/osmium_constants.dart';
 import 'package:osmium_mobile/core/mobile_platform.dart';
 import 'package:osmium_mobile/core/models/account_models.dart';
@@ -72,7 +71,6 @@ class BridgeReadyEvent {
     this.audioRelayPath = '/relay-audio',
     this.kcpEnabled = false,
     this.samePublicNetwork = false,
-    this.p2pQualityHint,
     this.punchDelayMs = 0,
   });
 
@@ -88,9 +86,6 @@ class BridgeReadyEvent {
   final String audioRelayPath;
   final bool kcpEnabled;
   final bool samePublicNetwork;
-  final int? p2pQualityHint;
-  bool get mainlandP2p => p2pQualityHint != null &&
-      p2pQualityHint != MainlandP2pMonitor.unclassified;
   final int punchDelayMs;
 }
 
@@ -215,7 +210,6 @@ class SignalingClient {
   static const _relayTransportCaps = [
     'kcp-v1',
     'community-relay-v2',
-    'community-relay-wss-v1',
     'community-relay-queue',
     'community-relay-quality-v1',
     'community-relay-path-v1',
@@ -231,8 +225,7 @@ class SignalingClient {
   static const int offlineFailureThreshold = 3;
 
   final _routeIpv4 = RouteIpv4Resolver(OsmiumConstants.protocolVersion);
-  HttpsChannel? _ws;
-  String? get httpProtocol => _ws?.readyState == HttpsChannel.open ? _ws?.protocol : null;
+  WebSocket? _ws;
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
   Timer? _registerTimer;
@@ -318,8 +311,6 @@ class SignalingClient {
       .map((event) => event.$2);
   Stream<bool> get accountAuthStatusStream => _accountAuthCtrl.stream;
   Stream<String> get accountRevokedStream => _accountRevokedCtrl.stream;
-  bool get canRequestRelay => _registered && _state == SignalingConnectionState.connected &&
-      _ws?.readyState == HttpsChannel.open;
   bool get isAccountAuthenticated => _registered && _accountAuthenticated;
   Stream<ConnectChallengeEvent> get challengeStream => _challengeCtrl.stream;
   Stream<String> get authVerifiedStream => _authVerifiedCtrl.stream;
@@ -344,11 +335,25 @@ class SignalingClient {
   /// consecutive attempts have failed without a `registered` reply.
   Stream<void> get unreachableStream => _unreachableCtrl.stream;
 
+  /// Mirrors Windows `SignalingClient.NormalizeServerUrl`: accepts http(s) or
+  /// bare hosts and yields a ws(s) origin without a trailing slash.
   static String normalizeServerUrl(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
       return OsmiumConstants.defaultSignalingUrl;
     }
-    return httpsServerUrl(raw);
+    var trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('https://')) {
+      trimmed = 'wss://${trimmed.substring(8)}';
+    } else if (lower.startsWith('http://')) {
+      trimmed = 'ws://${trimmed.substring(7)}';
+    } else if (!lower.startsWith('wss://') && !lower.startsWith('ws://')) {
+      trimmed = 'wss://$trimmed';
+    }
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
   }
 
   /// Normalizes a user-entered custom server override; returns empty string
@@ -370,13 +375,22 @@ class SignalingClient {
     final normalized = normalizeServerUrl(trimmed);
     final uri = Uri.tryParse(normalized);
     return uri != null &&
-        uri.isScheme('https') && uri.userInfo.isEmpty && !uri.hasQuery &&
+        (uri.scheme == 'ws' || uri.scheme == 'wss') &&
         uri.host.isNotEmpty &&
         !uri.hasFragment;
   }
 
-  static String apiBaseUrlFromSignaling(String? raw) =>
-      isValidServerOverride(raw) ? normalizeServerUrl(raw) : OsmiumConstants.defaultApiBaseUrl;
+  static String apiBaseUrlFromSignaling(String? raw) {
+    final normalized = normalizeServerUrl(raw);
+    final lower = normalized.toLowerCase();
+    if (lower.startsWith('wss://')) {
+      return 'https://${normalized.substring(6)}';
+    }
+    if (lower.startsWith('ws://')) {
+      return 'http://${normalized.substring(5)}';
+    }
+    return OsmiumConstants.defaultApiBaseUrl;
+  }
 
   void updateServerUrl(String? raw) {
     final next = normalizeServerUrl(raw);
@@ -468,7 +482,7 @@ class SignalingClient {
     if (!_running || _connecting) return;
     final ws = _ws;
     if (ws == null ||
-        ws.readyState != HttpsChannel.open ||
+        ws.readyState != WebSocket.open ||
         _state == SignalingConnectionState.disconnected) {
       _reconnectTimer?.cancel();
       _reconnectAttempt = 0;
@@ -505,7 +519,7 @@ class SignalingClient {
     if (_state == SignalingConnectionState.connected &&
         _registered &&
         ws != null &&
-        ws.readyState == HttpsChannel.open) {
+        ws.readyState == WebSocket.open) {
       if (DateTime.now().difference(_lastServerActivityAt).inSeconds < 8) {
         return true;
       }
@@ -549,7 +563,7 @@ class SignalingClient {
     return _state == SignalingConnectionState.connected && _registered;
   }
 
-  void _detachAndCloseSocket(HttpsChannel? ws, {int? code}) {
+  void _detachAndCloseSocket(WebSocket? ws, {int? code}) {
     if (ws == null) return;
     if (identical(_ws, ws)) {
       _ws = null;
@@ -559,13 +573,13 @@ class SignalingClient {
     } catch (_) {}
   }
 
-  void _handleSocketLost(HttpsChannel ws) {
+  void _handleSocketLost(WebSocket ws) {
     if (!identical(_ws, ws)) return;
     _detachAndCloseSocket(ws);
     _scheduleReconnect();
   }
 
-  void _forceReconnectSocket(HttpsChannel ws) {
+  void _forceReconnectSocket(WebSocket ws) {
     if (!identical(_ws, ws)) return;
     _socketEpoch += 1;
     _connecting = false;
@@ -645,7 +659,6 @@ class SignalingClient {
       final ws = await connectSignalingSocket(
         _serverUrl,
         const Duration(seconds: 5),
-        version: OsmiumConstants.protocolVersion,
       );
       if (!_running || epoch != _socketEpoch) {
         try {
@@ -683,7 +696,7 @@ class SignalingClient {
 
       _heartbeatTimer = Timer.periodic(const Duration(seconds: 10), (_) {
         if (!identical(_ws, ws) || epoch != _socketEpoch) return;
-        if (ws.readyState != HttpsChannel.open) {
+        if (ws.readyState != WebSocket.open) {
           _forceReconnectSocket(ws);
           return;
         }
@@ -692,13 +705,11 @@ class SignalingClient {
           _forceReconnectSocket(ws);
           return;
         }
-        final sessions = _liveSessionIds();
-        if (sessions.isEmpty && !_awaitingPong && now.difference(_lastPingSentAt).inSeconds < 19) return;
         final pingPayload = <String, dynamic>{
           'type': 'ping',
           'clientTs': now.millisecondsSinceEpoch,
           if (_lastSignalingRttMs > 0) 'rttMs': _lastSignalingRttMs,
-          'sessionIds': sessions,
+          'sessionIds': _liveSessionIds(),
         };
         _flushSessionEnds();
         if (sendJson(pingPayload)) {
@@ -775,7 +786,7 @@ class SignalingClient {
     final ws = _ws;
     unawaited(_routeIpv4.refresh().then((_) {
       if (ws != null && identical(_ws, ws) && _registered) {
-        sendJson({'type': 'relay_path_request', 'transportCaps': _relayTransportCaps});
+        sendJson({'type': 'relay_path_request'});
       }
     }));
   }
@@ -811,7 +822,7 @@ class SignalingClient {
 
   bool sendJson(Map<String, dynamic> payload) {
     final ws = _ws;
-    if (ws == null || ws.readyState != HttpsChannel.open) return false;
+    if (ws == null || ws.readyState != WebSocket.open) return false;
     try {
       ws.add(jsonEncode(_routeIpv4.attach(payload)));
       return true;
@@ -988,7 +999,6 @@ class SignalingClient {
                 : '/relay-audio',
             kcpEnabled: root['kcpEnabled'] == true,
             samePublicNetwork: root['samePublicNetwork'] == true,
-            p2pQualityHint: MainlandP2pMonitor.hintFromBridge(root),
             punchDelayMs: ((root['punchDelayMs'] as num?)?.toInt() ?? 0)
                 .clamp(0, 300),
           ),
@@ -1216,7 +1226,6 @@ class SignalingClient {
     required bool sameAccountConnect,
     required bool viewOnly,
     bool relayOnly = false,
-    bool fastP2pRecovery = false,
     bool extendedDisplay = false,
     Map<String, dynamic>? extendedDisplaySpec,
   }) {
@@ -1229,7 +1238,6 @@ class SignalingClient {
       'boundAuth': true,
       'enableEncryption': enableEncryption,
       if (relayOnly) 'relayOnly': true,
-      if (fastP2pRecovery) 'fastP2pRecovery': true,
       'ltoken': ltoken.isNotEmpty ? ltoken : _ltoken,
       'sameAccountConnect': sameAccountConnect,
       'requestedProfile': const {'audioMuxOnly': true},
@@ -1456,7 +1464,7 @@ class SignalingClient {
   final _relayProofChecks = <(String, String, String), Completer<bool>>{};
 
   Future<bool> verifyRelayProof(RelayFallbackEvent route, String proof) async {
-    if (Uri.tryParse(_serverUrl)?.scheme != 'https') return false;
+    if (Uri.tryParse(_serverUrl)?.scheme != 'wss') return false;
     final key = (route.sessionId.toUpperCase(), route.channel, route.routeId);
     if (_relayProofChecks.containsKey(key)) return false;
     final check = _relayProofChecks[key] = Completer<bool>();
@@ -1513,24 +1521,20 @@ class SignalingClient {
     });
   }
 
-  bool sendRelayFallback({
+  void sendRelayFallback({
     required String sessionId,
     String channel = 'video',
-    bool qualityFallback = false,
   }) {
-    final held = _holdRelayChannel(sessionId, channel);
-    if (held && sendJson({
+    if (!_holdRelayChannel(sessionId, channel)) {
+      _relayFallbackCtrl.add(RelayFallbackEvent(sessionId: sessionId, channel: channel,
+        relayToken: '', relayPath: '', unavailable: true));
+      return;
+    }
+    sendJson({
       'type': 'relay_fallback',
       'sessionId': sessionId,
       'channel': channel,
-      if (qualityFallback) 'qualityFallback': true,
-    })) {
-      return true;
-    }
-    if (held) _releaseRelayChannel(sessionId, channel);
-    _relayFallbackCtrl.add(RelayFallbackEvent(sessionId: sessionId, channel: channel,
-      relayToken: '', relayPath: '', unavailable: true));
-    return false;
+    });
   }
 
   void sendSessionConfirm({required String sessionId}) {
@@ -1590,14 +1594,21 @@ class SignalingClient {
     }
   }
 
-  void sendForceDisconnect(AccountDeviceDto device) {
-    if (device.activeSessionId == null || device.controllerDeviceId == null) return;
+  void sendForceDisconnect(String targetHostDeviceId) {
     sendJson({
       'type': 'account_force_disconnect',
-      'targetHostDeviceId': DeviceIdentity.normalizeDeviceId(device.deviceId),
-      'expectedSessionId': device.activeSessionId,
-      'expectedControllerDeviceId': device.controllerDeviceId,
-      'expectedControllerUserId': device.controllerUserId ?? '',
+      'targetHostDeviceId': DeviceIdentity.normalizeDeviceId(
+        targetHostDeviceId,
+      ),
+    });
+  }
+
+  void sendBlacklistUser(String targetHostDeviceId) {
+    sendJson({
+      'type': 'account_blacklist_user',
+      'targetHostDeviceId': DeviceIdentity.normalizeDeviceId(
+        targetHostDeviceId,
+      ),
     });
   }
 

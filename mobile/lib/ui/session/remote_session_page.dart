@@ -757,9 +757,9 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
           }
           return false;
         }
-        final result = await _touchAccountService.saveTouchLayoutChanges(
-          scope, revision, upserts, removes,
-        );
+        final result = _touchCloudPaged
+            ? await _touchAccountService.saveTouchLayoutChanges(scope, revision, upserts, removes)
+            : await _touchAccountService.saveTouchLayouts(scope, revision, custom);
         if (!mounted) return false;
         if (!result.ok || result.data == null) {
           if (result.code == OsmiumErrorCode.concurrentOperation) {

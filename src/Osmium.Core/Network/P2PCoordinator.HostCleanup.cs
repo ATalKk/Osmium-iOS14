@@ -16,16 +16,14 @@ public sealed partial class P2PCoordinator
     }
 
     private sealed record HostCallbacks(OsmiumHostStatsDelegate Stats, OsmiumHostEndedDelegate Ended,
-        OsmiumAuxDataDelegate AuxData, OsmiumHostDriverConfirmDelegate? ConfirmDriver = null,
-        OsmiumHostVideoFrameDelegate? VideoFrame = null)
+        OsmiumAuxDataDelegate AuxData, OsmiumHostDriverConfirmDelegate? ConfirmDriver = null)
     {
         public OsmiumHostCallbacks ToNative() => new()
         {
             OnStatsUpdated = Marshal.GetFunctionPointerForDelegate(Stats),
             OnEnded = Marshal.GetFunctionPointerForDelegate(Ended),
             OnAuxData = Marshal.GetFunctionPointerForDelegate(AuxData),
-            OnConfirmDriverAction = ConfirmDriver == null ? IntPtr.Zero : Marshal.GetFunctionPointerForDelegate(ConfirmDriver),
-            OnVideoFrame = VideoFrame == null ? IntPtr.Zero : Marshal.GetFunctionPointerForDelegate(VideoFrame)
+            OnConfirmDriverAction = ConfirmDriver == null ? IntPtr.Zero : Marshal.GetFunctionPointerForDelegate(ConfirmDriver)
         };
     }
 

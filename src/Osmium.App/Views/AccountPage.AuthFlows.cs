@@ -24,18 +24,6 @@ public sealed partial class AccountPage : Page
 {
     private bool _registrationRequiresCode = true;
 
-    private static TextBox CreateEmailCodeBox(int maxLength = 12) => new()
-    {
-        Header = LocalizationService.GetString("Acc_RowOtp"),
-        PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
-        Description = new TextBlock
-        {
-            Text = LocalizationService.GetString("Acc_EmailCodeSpamHint"),
-            TextWrapping = TextWrapping.Wrap
-        },
-        MaxLength = maxLength
-    };
-
     private void UpdateOtpCooldownVisuals()
     {
         var now = DateTimeOffset.UtcNow;
@@ -477,7 +465,12 @@ public sealed partial class AccountPage : Page
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
             TextWrapping = TextWrapping.Wrap
         };
-        var otpBox = CreateEmailCodeBox();
+        var otpBox = new TextBox
+        {
+            Header = LocalizationService.GetString("Acc_RowOtp"),
+            PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
+            MaxLength = 12
+        };
         var newPwdBox = new Controls.TogglePasswordBox
         {
             Header = LocalizationService.GetString("Acc_RowPassword"),

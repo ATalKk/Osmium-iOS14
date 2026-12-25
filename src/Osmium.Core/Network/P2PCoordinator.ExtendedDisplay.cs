@@ -556,7 +556,6 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
 
                 aesKey ??= DeriveSessionAesKey(hostEcdh, clientPubBytes, sessionToken);
-                ConfigureMainlandP2p(transport, bridge);
                 NativeMethods.Osmium_SetTransportPunchHint(transport, bridge.PunchDelayMs, bridge.SamePublicNetwork ? 1 : 0);
 
                 int transportRoute = 0;
@@ -604,7 +603,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     if (NativeMethods.Osmium_GetTransportRoute(transport) == 1) return false;
                     try
                     {
-                        if (!relayFallbackTcs.Task.IsCompleted)
+                        if (string.IsNullOrWhiteSpace(bridge.RelayToken) && !relayFallbackTcs.Task.IsCompleted)
                         {
                             await _signaling.SendRelayFallbackAsync(args.SessionId);
                         }
@@ -614,21 +613,30 @@ public sealed partial class P2PCoordinator : IDisposable
                     }
 
                     RelayFallbackEventArgs? allocation = null;
-                    try
+                    string rToken = bridge.RelayToken;
+                    string rPath = string.IsNullOrWhiteSpace(bridge.RelayPath) ? "/relay" : bridge.RelayPath;
+                    if (string.IsNullOrWhiteSpace(rToken))
                     {
-                        allocation = await _signaling.WaitForRelayAllocationAsync(
-                            relayFallbackTcs.Task, args.SessionId, "video", CancellationToken.None);
-                    }
-                    catch
-                    {
+                        try
+                        {
+                            var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                relayFallbackTcs.Task, args.SessionId, "video", CancellationToken.None);
+                            rToken = rf.RelayToken;
+                            if (!string.IsNullOrWhiteSpace(rf.RelayPath)) rPath = rf.RelayPath;
+                        }
+                        catch
+                        {
+                        }
                     }
 
-                    if (allocation == null || string.IsNullOrWhiteSpace(allocation.RelayToken)) return false;
+                    if (string.IsNullOrWhiteSpace(rToken)) return false;
 
                     hostRelay?.Dispose();
+                    string sigNorm = SignalingClient.NormalizeServerUrl(_settings.Settings.SignalingServerUrl);
+                    var relayUri = CloudRelayTransport.BuildRelayUri(sigNorm, rPath, args.SessionId, "host", rToken);
                     hostRelay = new CloudRelayTransport(transport, "Extended Display Relay", _log);
                     bool ok = await hostRelay.ConnectAndBindAsync(
-                        sessionToken, 2, GetEffectiveRelayConnectTimeoutMs(), CancellationToken.None, _signaling, allocation);
+                        relayUri, sessionToken, 2, GetEffectiveRelayConnectTimeoutMs(), CancellationToken.None, _signaling, allocation);
                     if (!ok)
                     {
                         hostRelay.Dispose();
@@ -658,12 +666,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 NativeMethods.Osmium_SetTransportKcpEnabled(transport,
                     (bridge.KcpEnabled && transportRoute != 4 && GetEffectiveKcpAllowed()) ? 1 : 0);
 
-                int hostAuthTimeoutMs = transportRoute switch
-                {
-                    4 => 12000,
-                    3 when bridge.MainlandP2p && _settings.Settings.ConnectionMode == RemoteConnectionMode.Auto => 1300,
-                    _ => relayFallbackTcs.Task.IsCompleted ? 2500 : 5500
-                };
+                int hostAuthTimeoutMs = transportRoute == 4 ? 12000 : (relayFallbackTcs.Task.IsCompleted ? 2500 : 5500);
                 int authOk = NativeMethods.Osmium_WaitClientAuthHost(
                     transport, tempTag, emptyFixed, 0, hostAuthTimeoutMs, out var negotiatedProfile);
                 if (authOk == 0 && transportRoute is 2 or 3 && await SwitchToRelayAsync())
@@ -799,10 +802,9 @@ public sealed partial class P2PCoordinator : IDisposable
                     _settings.Settings.ConnectionMode != RemoteConnectionMode.DirectOnly)
                 {
                     runtime.RelayRecovery = new DirectRelayRecovery(_signaling, _log, args.SessionId,
-                        sessionToken,
+                        SignalingClient.NormalizeServerUrl(s.SignalingServerUrl), sessionToken,
                         transport, 2, GetEffectiveRelayConnectTimeoutMs(),
-                        hasExistingRelay: () => runtime.Relay?.ConnectionInfo != null,
-                        pendingOffer: runtime.Relay == null ? relayFallbackTcs.Task : null);
+                        hasExistingRelay: () => runtime.Relay?.ConnectionInfo != null);
                 }
                 _extendedDisplays[args.SessionId] = runtime;
                 registeredRuntime = true;

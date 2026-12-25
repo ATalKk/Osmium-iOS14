@@ -2265,8 +2265,6 @@ abstract class AppLocalizations {
   /// **'Email Verification Code'**
   String get emailVerificationCode;
 
-  String get emailCodeSpamHint;
-
   /// No description provided for @enable2Fa.
   ///
   /// In en, this message translates to:
@@ -4041,10 +4039,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Network'**
   String get networkOsdTitle;
-
-  String osdSignalProtocol(String protocol);
-
-  String osdRelayProtocol(String protocol);
 
   /// No description provided for @osdLossPercent.
   ///

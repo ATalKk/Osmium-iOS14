@@ -11,7 +11,6 @@ import 'package:osmium_network/device_secrets.dart';
 
 import 'lan_native.dart';
 import 'lan_network.dart';
-import 'lan_socket.dart';
 import 'tls_socket.dart';
 
 enum LanMessage {
@@ -172,7 +171,12 @@ class LanChannel {
   static Future<LanChannel> _openOn(LanIdentity identity, LanNetwork network,
       InternetAddress host, int port, String? pin, Duration timeout) async {
     const protocol = 'osmium-lan/1';
-    final socket = await LanSocket.connect(network.localAddress, host, port, timeout);
+    final socket = await RawSocket.connect(
+      host,
+      port,
+      sourceAddress: network.localAddress,
+      timeout: timeout,
+    );
     SecureSocket? tls;
     var mismatch = false;
     try {

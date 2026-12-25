@@ -15,7 +15,6 @@
 #include "GpuAdapterHelper.h"
 #include "UsbIpVirtualDevices.h"
 #include "VirtualDisplayManager.h"
-#include "VirtualDisplayPolicy.h"
 #include "DisplayRecovery.h"
 #include "HostDisplayMirror.h"
 #include "HostSystemAgent.h"
@@ -471,7 +470,6 @@ namespace
         uint64_t superScreenCheckMs = 0;
         uint64_t superScreenDeadlineMs = 0;
         uint64_t superScreenLastChangeMs = 0;
-        display::SuperScreenModeGuard superScreenModeGuard;
         bool superScreenFailed = false;
         std::wstring sessionDisplayName;
         bool allowSessionVirtualDisplay = false;
@@ -481,7 +479,6 @@ namespace
         int32_t mouseMode = 0;
         bool hideHostCursorInHostMode = true;
         bool hideHostCursorOnSecureDesktop = false;
-        bool webNativeMouseCursor = false;
         uint64_t cursorImageReceived = 0;
         int32_t cursorImageMode = -1;
         bool refreshControllerCursor = false;
@@ -836,7 +833,6 @@ namespace
         if (!remove && (!IsSessionVirtualDisplayMode(command.width, command.height, command.refreshRate) ||
             int64_t(command.width) * command.height * command.refreshRate > 3840LL * 2160 * 144))
             return SessionVirtualDisplayResult::InvalidMode;
-        HostSessionContext::SessionVirtualDisplay display{};
         bool active;
         {
             std::lock_guard lock(ctx->cfgMutex);
@@ -849,28 +845,34 @@ namespace
                 if (!CanManageSessionVirtualDisplay(ctx, true) || ctx->desktopPairRequested ||
                     ctx->desktopPairActive || ctx->privacyScreenStarting || ctx->privacyScreen.IsActive())
                     return SessionVirtualDisplayResult::Restricted;
-                if (active) display = *ctx->sessionVirtualDisplay;
+                if (active)
+                {
+                    const auto& mode = ctx->sessionVirtualDisplay->info;
+                    if (mode.width == command.width && mode.height == command.height &&
+                        mode.refreshRate == command.refreshRate)
+                        return SessionVirtualDisplayResult::Created;
+                }
+                if (ctx->superScreenLastChangeMs && NowMillis() - ctx->superScreenLastChangeMs < 1000)
+                    return SessionVirtualDisplayResult::Restricted;
             }
         }
 
         auto& manager = VirtualDisplayManager::Instance();
-        auto& info = display.info;
-        const auto matchesRequest = [&]
-        {
-            return info.width == command.width && info.height == command.height && info.refreshRate == command.refreshRate;
-        };
         if (!remove)
         {
             if (HostSystemAgent::IsSessionLocked() || HostSystemAgent::IsInputDesktopSecure())
-                return SessionVirtualDisplayResult::Restricted;
-            if (active && matchesRequest() && manager.ExclusiveModeMatches(info))
-                return SessionVirtualDisplayResult::Created;
-            if (ctx->superScreenLastChangeMs && NowMillis() - ctx->superScreenLastChangeMs < 1000)
                 return SessionVirtualDisplayResult::Restricted;
             if (!manager.IsDriverReady()) return SessionVirtualDisplayResult::DriverUnavailable;
         }
         prepare();
         if (remove) return EndSuperScreen(ctx, false);
+        HostSessionContext::SessionVirtualDisplay display{};
+        if (active)
+        {
+            std::lock_guard lock(ctx->cfgMutex);
+            display = *ctx->sessionVirtualDisplay;
+        }
+        auto& info = display.info;
         ctx->superScreenLastChangeMs = NowMillis();
         if (!active || !manager.TryExclusiveMode(command.width, command.height, command.refreshRate, info))
         {
@@ -894,11 +896,9 @@ namespace
                 return SessionVirtualDisplayResult::Failed;
             }
         }
-        if (!matchesRequest() && ctx->superRecovery.Alive() &&
-            !HostSystemAgent::IsSessionLocked() && !HostSystemAgent::IsInputDesktopSecure())
-            manager.TryExclusiveMode(command.width, command.height, command.refreshRate, info);
         display.name.assign(info.deviceName, info.deviceName + std::strlen(info.deviceName));
-        const bool valid = !display.name.empty() && matchesRequest() && ctx->superRecovery.Alive() &&
+        const bool valid = !display.name.empty() && info.width == command.width && info.height == command.height &&
+            info.refreshRate == command.refreshRate && ctx->superRecovery.Alive() &&
             manager.IsExclusiveOutput(info.slotId);
         const bool restricted = HostSystemAgent::IsSessionLocked() || HostSystemAgent::IsInputDesktopSecure();
         {
@@ -908,43 +908,13 @@ namespace
             {
                 ctx->superOutputLost.store(false);
                 SelectSessionDisplay(ctx, info.displayIndex, display.name);
-                const auto now = NowMillis();
-                ctx->superScreenCheckMs = now + 250;
-                ctx->superScreenDeadlineMs = now + 8000;
-                ctx->superScreenModeGuard.Start(now);
+                ctx->superScreenCheckMs = NowMillis() + 500;
+                ctx->superScreenDeadlineMs = NowMillis() + 8000;
                 return SessionVirtualDisplayResult::Created;
             }
         }
         EndSuperScreen(ctx, true);
         return valid ? SessionVirtualDisplayResult::Restricted : SessionVirtualDisplayResult::Failed;
-    }
-
-    bool CheckSuperScreenMode(HostSessionContext* ctx, uint64_t now)
-    {
-        if (!ctx->superScreenModeGuard.Active(now)) return false;
-        OsmiumVirtualDisplayInfo mode{};
-        {
-            std::lock_guard lock(ctx->cfgMutex);
-            if (!IsSuperScreen(ctx) || !CanManageSessionVirtualDisplay(ctx, true) ||
-                ctx->pendingSessionVirtualDisplay || ctx->virtualDisplayBusy ||
-                ctx->privacyScreenStarting || ctx->privacyScreen.IsActive()) return false;
-            mode = ctx->sessionVirtualDisplay->info;
-        }
-        auto& manager = VirtualDisplayManager::Instance();
-        if (manager.ExclusiveModeMatches(mode) || HostSystemAgent::IsSessionLocked() ||
-            HostSystemAgent::IsInputDesktopSecure()) return false;
-
-        ctx->superScreenModeGuard.Attempted();
-        const bool corrected = manager.TryExclusiveMode(mode.width, mode.height, mode.refreshRate, mode);
-        OSM_LOG_WARN("Virtual desktop mode reverted during startup, reapply slot=%u %dx%d@%d result=%d",
-                     mode.slotId, mode.width, mode.height, mode.refreshRate, corrected ? 1 : 0);
-        if (corrected)
-        {
-            ctx->displayCacheDirty.store(true);
-            ctx->lastDisplaySettingsPushMs = 0;
-            NotifyHostStatusDirty(ctx, true);
-        }
-        return corrected;
     }
 
     void ApplyPendingSessionVirtualDisplay(HostSessionContext* ctx, const std::function<void()>& prepare)
@@ -1752,7 +1722,6 @@ namespace
 
     bool ShouldCaptureHostCursor(const HostSessionContext* ctx)
     {
-        if (ctx->webNativeMouseCursor) return true;
         if (ctx->isExtendedDisplay) return ctx->config.captureCursor != 0;
         if (ctx->desktopPairActive.load(std::memory_order_relaxed)) return false;
         if (!ctx->config.allowInputControl) return ctx->config.captureCursor != 0;
@@ -2601,26 +2570,9 @@ namespace
         {
             completion.ok = ok;
             completion.encodedUs = NowMicros();
-            if (!completion.ok || job.packets.empty()) return;
+            if (!completion.ok || job.packets.empty() || !sender.OnPath(job)) return;
             completion.packets = static_cast<uint32_t>(job.packets.size());
             job.encodedUs = completion.encodedUs;
-            if (session->callbacks.onVideoFrame)
-            {
-                bool accepted = true;
-                for (const auto& packet : job.packets)
-                {
-                    auto bytes = packet.Bytes();
-                    if (bytes.empty() || session->callbacks.onVideoFrame(bytes.data(), static_cast<int32_t>(bytes.size()),
-                            static_cast<int32_t>(packet.codecId), packet.isKeyFrame ? 1 : 0,
-                            job.width, job.height, job.colorFlags, job.captureTimeUs) == 0)
-                    {
-                        accepted = false;
-                        break;
-                    }
-                }
-                if (accepted) return;
-            }
-            if (!sender.OnPath(job)) return;
             handingOff.store(true, std::memory_order_release);
             delivery.Submit(std::move(job));
             handingOff.store(false, std::memory_order_release);
@@ -3468,11 +3420,6 @@ namespace
                     ctx->capture.Shutdown();
                     EndSuperScreen(ctx, true);
                     topologyChanged = true;
-                }
-                else if (CheckSuperScreenMode(ctx, now))
-                {
-                    topologyChanged = true;
-                    ctx->reconfigNeeded.store(true);
                 }
             }
 
@@ -4693,7 +4640,6 @@ namespace
                 if (!ctx->config.allowInputControl &&
                     (type == proto::AppPacketType::ControlSystemAction ||
                      type == proto::AppPacketType::ControlMouseMode ||
-                     type == proto::AppPacketType::ControlNativeMouseCursor ||
                      type == proto::AppPacketType::ControlTextFocus ||
                      type == proto::AppPacketType::ControlKeyboard ||
                      type == proto::AppPacketType::ControlVirtualAudio ||
@@ -5002,13 +4948,6 @@ namespace
                         ApplyHostMouseModeLocked(ctx);
                     }
                     NotifyHostStatusDirty(ctx);
-                }
-                else if (type == proto::AppPacketType::ControlNativeMouseCursor && plain.size() >= sizeof(proto::ControlNativeMouseCursorPayload))
-                {
-                    const auto* p = reinterpret_cast<const proto::ControlNativeMouseCursorPayload*>(plain.data());
-                    std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                    ctx->webNativeMouseCursor = p->enabled != 0;
-                    ApplyHostMouseModeLocked(ctx);
                 }
                 else if (type == proto::AppPacketType::ControlVirtualAudio && plain.size() >= sizeof(
                     proto::ControlVirtualAudioPayload))
@@ -6212,7 +6151,7 @@ namespace
                     SendReliableIdrRequest(ctx->transport);
             }
             uint64_t preNowMs = NowMillis();
-            if (preNowMs - lastPingMs >= osmium::relaypath::P2pPathQuality::kPingIntervalMs)
+            if (preNowMs - lastPingMs >= 250ULL)
             {
                 if (ctx->micDeadlineMs.load()) UpdateClientMic(ctx);
                 lastPingMs = preNowMs;
@@ -6232,7 +6171,6 @@ namespace
                 }
                 ping.timestampUs = NowMicros();
                 ctx->transport->SendEncrypted(proto::AppPacketType::Ping, &ping, sizeof(ping));
-                ctx->transport->RecordVideoPing(ping.timestampUs, ctx->lastRecvVideoChunkMs.load(std::memory_order_relaxed));
                 SendCursorImageState(ctx, cursorImages.GetReceivedRevision());
             }
 
@@ -6482,7 +6420,7 @@ namespace
                     ctx->pongRecvCount.fetch_add(1, std::memory_order_relaxed);
                     const auto* pong = reinterpret_cast<const proto::PingPongPayload*>(plain.data());
                     const uint64_t nowUs = NowMicros();
-                    if (ctx->transport->RecordPongRtt(pong->timestampUs, nowUs, pong->hdr.flags, pong->hdr.reserved))
+                    if (ctx->transport->RecordPongRtt(pong->timestampUs, nowUs))
                     {
                         ctx->health.Pong(NowMillis(), pong->hdr.flags, pong->hdr.reserved);
                         const uint64_t rttUs = nowUs - pong->timestampUs;
@@ -8030,11 +7968,6 @@ OSMIUM_API int32_t Osmium_SetTransportRelayPreference(void* transport, int32_t e
 OSMIUM_API int32_t Osmium_GetDirectRecoveryState(void* transport)
 {
     return transport ? static_cast<OsmiumTransport*>(transport)->GetDirectRecoveryState() : 0;
-}
-
-OSMIUM_API void Osmium_ConfigureMainlandP2p(void* transport, int32_t hint)
-{
-    if (transport) static_cast<OsmiumTransport*>(transport)->ConfigureMainlandP2p(hint);
 }
 
 OSMIUM_API void Osmium_SetTransportPunchHint(

@@ -42,7 +42,6 @@ add_library(osmium_ios_engine STATIC
     "${APPLE}/AppleVideoDecoder.mm"
     "${MOBILE}/MobileCrypto.cpp"
     "${MOBILE}/MobileLan.cpp"
-    "${MOBILE}/MobileLanRoute.cpp"
     "${MOBILE}/MobileTransport.cpp"
     "${MOBILE}/VideoReassembler.cpp"
     "${MOBILE}/AndroidAudioEngine.cpp"

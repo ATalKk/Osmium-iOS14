@@ -1190,9 +1190,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get emailVerificationCode => '邮箱验证码';
 
   @override
-  String get emailCodeSpamHint => '若未收到验证码邮件，请检查垃圾箱。';
-
-  @override
   String get enable2Fa => '开启2FA';
 
   @override
@@ -2120,16 +2117,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get networkOsdSmall => '小';
-
-  @override
-  String osdSignalProtocol(String protocol) {
-    return '信令$protocol';
-  }
-
-  @override
-  String osdRelayProtocol(String protocol) {
-    return '中继$protocol';
-  }
 
   @override
   String get networkOsdTitle => '网络';

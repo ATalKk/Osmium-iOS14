@@ -24,22 +24,20 @@ internal sealed class DirectRelayRecovery : IDisposable
     public RelayConnectionInfo? ConnectionInfo => Volatile.Read(ref _relay)?.ConnectionInfo;
 
     public DirectRelayRecovery(SignalingClient signaling, LoggingService log, string sessionId,
-        byte[] sessionToken, IntPtr transport, int role, int timeout, bool automatic = true,
-        Func<bool>? hasExistingRelay = null, Func<bool>? automaticEnabled = null,
-        Task<RelayFallbackEventArgs>? pendingOffer = null)
+        string signalingOrigin, byte[] sessionToken, IntPtr transport, int role, int timeout, bool automatic = true,
+        Func<bool>? hasExistingRelay = null, Func<bool>? automaticEnabled = null)
     {
         _signaling = signaling;
         _sessionId = sessionId;
         _transport = transport;
         _signaling.RelayFallbackReceived += OnOffer;
-        if (role == 2 && pendingOffer is { IsCompletedSuccessfully: true }) OnOffer(pendingOffer.Result);
         _task = Task.Run(async () =>
         {
             long nextRequest = 0;
             var token = _stop.Token;
             try
             {
-                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
                 while (await timer.WaitForNextTickAsync(token))
                 {
                     int route = NativeMethods.Osmium_GetTransportRoute(transport);
@@ -73,6 +71,8 @@ internal sealed class DirectRelayRecovery : IDisposable
                              (automatic && (automaticEnabled?.Invoke() ?? true) &&
                               NativeMethods.Osmium_GetDirectRecoveryState(transport) == 2));
                         if (!CanOpenRelay()) continue;
+                        var uri = CloudRelayTransport.BuildRelayUri(signalingOrigin, offer.RelayPath,
+                            sessionId, role == 2 ? "host" : "client", offer.RelayToken);
                         var relay = new CloudRelayTransport(transport, "Relay", log);
                         bool connected = false;
                         try
@@ -80,7 +80,7 @@ internal sealed class DirectRelayRecovery : IDisposable
                             using var manualLifetime = role == 1 && !recover && manual != null
                                 ? CancellationTokenSource.CreateLinkedTokenSource(token, manual.Deadline)
                                 : null;
-                            connected = await relay.ConnectAndBindAsync(sessionToken, role, timeout,
+                            connected = await relay.ConnectAndBindAsync(uri, sessionToken, role, timeout,
                                 manualLifetime?.Token ?? token,
                                 signaling, offer, canOpen: CanOpenRelay);
                             if (connected)
@@ -105,7 +105,7 @@ internal sealed class DirectRelayRecovery : IDisposable
                         now >= nextRequest && signaling.IsTransportRegistered)
                     {
                         nextRequest = now + 4000;
-                        await signaling.SendRelayFallbackAsync(sessionId, "video", recover && route == 3, token);
+                        await signaling.SendRelayFallbackAsync(sessionId, ct: token);
                     }
                 }
             }

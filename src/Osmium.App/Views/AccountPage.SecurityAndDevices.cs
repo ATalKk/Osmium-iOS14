@@ -95,7 +95,12 @@ public sealed partial class AccountPage : Page
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
             TextWrapping = TextWrapping.Wrap
         };
-        var otpBox = CreateEmailCodeBox();
+        var otpBox = new TextBox
+        {
+            Header = LocalizationService.GetString("Acc_RowOtp"),
+            PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
+            MaxLength = 12
+        };
         var resendBtn = new Button
         {
             Content = LocalizationService.GetString("Acc_WizardResendBtn"),
@@ -409,7 +414,12 @@ public sealed partial class AccountPage : Page
         step0Panel.Children.Add(haveOtpBtn);
 
         var step1Transform = new TranslateTransform();
-        var otpBox = CreateEmailCodeBox();
+        var otpBox = new TextBox
+        {
+            Header = LocalizationService.GetString("Acc_RowOtp"),
+            PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
+            MaxLength = 12
+        };
         var newPwdBox = new Controls.TogglePasswordBox
         {
             Header = LocalizationService.GetString("Acc_RowPassword"),
@@ -742,7 +752,12 @@ public sealed partial class AccountPage : Page
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
             TextWrapping = TextWrapping.Wrap
         };
-        var otpBox = CreateEmailCodeBox();
+        var otpBox = new TextBox
+        {
+            Header = LocalizationService.GetString("Acc_RowOtp"),
+            PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
+            MaxLength = 12
+        };
         var resendBtn = new Button
         {
             Content = LocalizationService.GetString("Acc_WizardResendBtn"),
@@ -997,7 +1012,12 @@ public sealed partial class AccountPage : Page
         step0Panel.Children.Add(hintText);
         step0Panel.Children.Add(confirmEmailBox);
 
-        var otpBox = CreateEmailCodeBox();
+        var otpBox = new TextBox
+        {
+            Header = LocalizationService.GetString("Acc_RowOtp"),
+            PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
+            MaxLength = 12
+        };
         var resendBtn = new Button
         {
             Content = LocalizationService.GetString("Acc_WizardResendBtn"),
@@ -1250,7 +1270,12 @@ public sealed partial class AccountPage : Page
         step0Panel.Children.Add(emailHintText);
         step0Panel.Children.Add(confirmEmailBox);
 
-        var codeBox = CreateEmailCodeBox();
+        var codeBox = new TextBox
+        {
+            Header = LocalizationService.GetString("Acc_RowOtp"),
+            PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
+            MaxLength = 12
+        };
         var resendBtn = new Button
         {
             Content = LocalizationService.GetString("Acc_WizardResendBtn"),

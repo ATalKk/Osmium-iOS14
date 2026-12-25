@@ -335,7 +335,6 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     final code = await showOsmiumTextInput(
       context,
       title: appStrings.emailVerificationCode,
-      helperText: context.l10n.emailCodeSpamHint,
       placeholder: address,
     );
     if (!mounted || code == null || code.isEmpty) return;
@@ -375,11 +374,7 @@ class _AccountPageState extends ConsumerState<AccountPage> {
           confirmEmail: account.recoveryEmail,
         );
         if (!await _verify(app, sent) || !mounted) return;
-        final code = await showOsmiumTextInput(
-          context,
-          title: appStrings.recoveryEmailCode,
-          helperText: context.l10n.emailCodeSpamHint,
-        );
+        final code = await showOsmiumTextInput(context, title: appStrings.recoveryEmailCode);
         if (mounted && code != null && code.isNotEmpty) {
           await _verify(
             app,
@@ -415,7 +410,6 @@ class _AccountPageState extends ConsumerState<AccountPage> {
         final code = await showOsmiumTextInput(
           context,
           title: appStrings.emailVerificationCode,
-          helperText: context.l10n.emailCodeSpamHint,
           placeholder: account.email,
         );
         if (mounted &&
@@ -549,11 +543,7 @@ class _AccountPageState extends ConsumerState<AccountPage> {
             !mounted) {
           return;
         }
-        final code = await showOsmiumTextInput(
-          context,
-          title: appStrings.emailVerificationCode,
-          helperText: context.l10n.emailCodeSpamHint,
-        );
+        final code = await showOsmiumTextInput(context, title: appStrings.emailVerificationCode);
         if (code == null || code.isEmpty || !mounted) return;
         final password = await showOsmiumTextInput(
           context,
@@ -649,11 +639,7 @@ class _AccountPageState extends ConsumerState<AccountPage> {
           !mounted) {
         continue;
       }
-      final code = await showOsmiumTextInput(
-        context,
-        title: appStrings.emailVerificationCode,
-        helperText: context.l10n.emailCodeSpamHint,
-      );
+      final code = await showOsmiumTextInput(context, title: appStrings.emailVerificationCode);
       if (code == null || code.isEmpty || !mounted) continue;
       final key = await service.createLoginKey(code: code, name: name);
       if (!await _verify(app, key) || !mounted || key.data == null) continue;

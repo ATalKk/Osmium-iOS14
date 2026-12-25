@@ -6,7 +6,6 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:ffi/ffi.dart';
-import 'package:osmium_network/mainland_p2p_monitor.dart';
 
 import '../../core/strings.dart';
 import '../../core/models/host_status.dart';
@@ -95,7 +94,6 @@ class OsmiumEngine {
   OsmiumEngine() : _bindings = NativeBindings.tryLoad();
 
   final NativeBindings? _bindings;
-  MainlandP2pMonitor? get mainlandP2pMonitor => _bindings?.mainlandP2pMonitor;
 
   bool get isAvailable => _bindings != null;
 
@@ -278,9 +276,6 @@ class OsmiumEngine {
     }
   }
 
-  int preferRecoveryRelay(Pointer<Void> transport, bool enabled) =>
-      _bindings?.setTransportRelayPreference(transport, enabled ? 2 : 0) ?? 0;
-
   int getTransportRoute(Pointer<Void>? transport) {
     final b = _bindings;
     if (b == null || transport == null || transport == nullptr) return 0;
@@ -329,7 +324,7 @@ class OsmiumEngine {
   bool enableRelay({
     required Pointer<Void> transport,
     required Uint8List sessionToken16,
-    String label = 'https-relay',
+    String label = 'wss-relay',
   }) {
     final b = _bindings;
     if (b == null || transport == nullptr) return false;

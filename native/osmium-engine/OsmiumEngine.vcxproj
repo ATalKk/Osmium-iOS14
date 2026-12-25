@@ -227,7 +227,6 @@
         <ClInclude Include="src\HostMonitorCapture.h"/>
         <ClInclude Include="src\HostDisplayMirror.h"/>
         <ClInclude Include="src\DisplayRecovery.h"/>
-        <ClInclude Include="src\HeadlessDisplay.h"/>
         <ClInclude Include="src\WindowsCursor.h"/>
         <ClInclude Include="src\HostDisplaySettings.h"/>
         <ClInclude Include="src\HostInputInjector.h"/>
@@ -247,7 +246,6 @@
         <ClInclude Include="src\OsmiumTransport.h"/>
         <ClInclude Include="src\UsbIpVirtualDevices.h"/>
         <ClInclude Include="src\VirtualDisplayManager.h"/>
-        <ClInclude Include="src\VirtualDisplayPolicy.h"/>
     </ItemGroup>
 
     <ItemGroup>

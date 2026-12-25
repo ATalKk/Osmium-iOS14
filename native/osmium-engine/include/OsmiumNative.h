@@ -241,8 +241,6 @@ typedef void (*OsmiumHostEndedCallback)(int32_t reasonCode, const char* reasonMe
 typedef int32_t (*OsmiumHostDriverConfirmCallback)(int32_t actionType);
 typedef void (*OsmiumAuxDataCallback)(const uint8_t* data, int32_t length);
 typedef int32_t (*OsmiumRelaySendCallback)(const uint8_t* data, int32_t length, int32_t isDroppable);
-typedef int32_t (*OsmiumHostVideoFrameCallback)(const uint8_t* data, int32_t length, int32_t codecId,
-    int32_t isKeyFrame, int32_t width, int32_t height, int32_t colorFlags, uint64_t captureTimeUs);
 
 typedef struct OsmiumClientCallbacks
 {
@@ -261,7 +259,6 @@ typedef struct OsmiumHostCallbacks
     OsmiumLogCallback onLog;
     OsmiumHostDriverConfirmCallback onConfirmDriverAction;
     OsmiumAuxDataCallback onAuxData;
-    OsmiumHostVideoFrameCallback onVideoFrame;
 } OsmiumHostCallbacks;
 
 typedef struct OsmiumAdvancedTuning
@@ -362,7 +359,6 @@ OSMIUM_API int32_t Osmium_SetTransportRelayPreference(void* transport, int32_t e
 OSMIUM_API int32_t Osmium_GetDirectRecoveryState(void* transport);
 
 
-OSMIUM_API void Osmium_ConfigureMainlandP2p(void* transport, int32_t hint);
 OSMIUM_API void Osmium_SetTransportPunchHint(
     void* transport, int32_t punchDelayMs, int32_t samePublicNetwork);
 
