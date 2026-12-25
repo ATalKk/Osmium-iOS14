@@ -588,7 +588,16 @@ namespace osmium::mobile
                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         }
 
+#if defined(OSMIUM_IOS_CLIENT)
+        // Use hardware-native NV12 (420v) for SDR 4:2:0 on iOS so VideoToolbox avoids
+        // per-frame YUV->32BGRA conversion and cuts memory bandwidth by ~62% on A12.
+        const bool isYuv444 = (frame.colorFlags & proto::kVideoFlagYuv444) != 0;
+        int32_t pixelFormat = isHdr
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            : (isYuv444 ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+#else
         int32_t pixelFormat = isHdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
+#endif
         CFNumberRef pf = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
         CFDictionaryRef ioSurface = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0,
                                                        &kCFTypeDictionaryKeyCallBacks,

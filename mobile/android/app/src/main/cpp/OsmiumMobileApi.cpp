@@ -951,10 +951,17 @@ namespace
             // Trigger backlog-catchup IDR only on genuine time-span latency buildup (>= 250ms) or
             // near-full queue, with a long cooldown so high-FPS hosts (e.g. 120/240fps) never
             // self-trigger continuous IDR storms when the phone display runs at 60-120Hz.
+#if defined(OSMIUM_IOS_CLIENT)
+            const bool severeBacklog =
+                !gateWaiting &&
+                ((queueSpanMs >= 100ULL && queuedAfterPop >= 5) ||
+                    queuedAfterPop >= 10);
+#else
             const bool severeBacklog =
                 !gateWaiting &&
                 ((queueSpanMs >= 250ULL && queuedAfterPop >= 12) ||
                     queuedAfterPop >= (osmium::kVideoMaxQueuedFrames * 3) / 4);
+#endif
             if (severeBacklog)
             {
                 const uint64_t nowMs = MobileTransport::NowMillis();

@@ -2,7 +2,7 @@
 
 #import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
-#import <QuartzCore/CADisplayLink.h>
+#import <QuartzCore/QuartzCore.h>
 #include <math.h>
 
 @interface OsmiumViewController ()
@@ -25,6 +25,18 @@
     GCKeyboard *_keyboard;
     GCController *_controller;
     CADisplayLink *_mouseFrame;
+    CADisplayLink *_gamepadFrame;
+    BOOL _gamepadDirty;
+    BOOL _hasLastGamepadState;
+    int _lastGamepadConnected;
+    int _lastGamepadButtons;
+    int _lastGamepadLT;
+    int _lastGamepadRT;
+    int _lastGamepadLX;
+    int _lastGamepadLY;
+    int _lastGamepadRX;
+    int _lastGamepadRY;
+    CFTimeInterval _lastGamepadEmitTime;
     double _mouseX;
     double _mouseY;
     NSUInteger _heldButtons;
@@ -53,6 +65,8 @@
 }
 
 - (void)dealloc {
+    [_mouseFrame invalidate];
+    [_gamepadFrame invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
@@ -228,42 +242,107 @@ static int StickValue(float value) {
     return fabsf(value) < 0.08f ? 0 : (int)lroundf(fminf(1, fmaxf(-1, value)) * 32767);
 }
 
-- (void)sendGamepad:(GCExtendedGamepad *)pad {
+- (void)emitGamepadStateConnected:(int)connected
+                          buttons:(int)buttons
+                               lt:(int)lt
+                               rt:(int)rt
+                               lx:(int)lx
+                               ly:(int)ly
+                               rx:(int)rx
+                               ry:(int)ry {
     if (!_eventSink) return;
-    int buttons = (pad.dpad.up.isPressed ? 0x0001 : 0)
+    _hasLastGamepadState = YES;
+    _lastGamepadConnected = connected;
+    _lastGamepadButtons = buttons;
+    _lastGamepadLT = lt;
+    _lastGamepadRT = rt;
+    _lastGamepadLX = lx;
+    _lastGamepadLY = ly;
+    _lastGamepadRX = rx;
+    _lastGamepadRY = ry;
+    _lastGamepadEmitTime = CACurrentMediaTime();
+    _gamepadDirty = NO;
+    if (_gamepadFrame) _gamepadFrame.paused = YES;
+    _eventSink(@{@"kind": @"gamepad", @"controllerIndex": @0, @"connected": @(connected),
+                   @"buttonsMask": @(buttons), @"leftTrigger": @(lt),
+                   @"rightTrigger": @(rt),
+                   @"leftThumbX": @(lx), @"leftThumbY": @(ly),
+                   @"rightThumbX": @(rx), @"rightThumbY": @(ry)});
+}
+
+- (void)sendGamepad:(GCExtendedGamepad *)pad forceImmediate:(BOOL)forceImmediate {
+    if (!_eventSink) return;
+    const int connected = pad != nil ? 1 : 0;
+    const int buttons = pad ? ((pad.dpad.up.isPressed ? 0x0001 : 0)
         | (pad.dpad.down.isPressed ? 0x0002 : 0) | (pad.dpad.left.isPressed ? 0x0004 : 0)
         | (pad.dpad.right.isPressed ? 0x0008 : 0) | (pad.buttonMenu.isPressed ? 0x0010 : 0)
         | (pad.buttonOptions.isPressed ? 0x0020 : 0) | (pad.leftThumbstickButton.isPressed ? 0x0040 : 0)
         | (pad.rightThumbstickButton.isPressed ? 0x0080 : 0) | (pad.leftShoulder.isPressed ? 0x0100 : 0)
         | (pad.rightShoulder.isPressed ? 0x0200 : 0) | (pad.buttonA.isPressed ? 0x1000 : 0)
         | (pad.buttonB.isPressed ? 0x2000 : 0) | (pad.buttonX.isPressed ? 0x4000 : 0)
-        | (pad.buttonY.isPressed ? 0x8000 : 0);
-    _eventSink(@{@"kind": @"gamepad", @"controllerIndex": @0, @"connected": @(pad != nil ? 1 : 0),
-                   @"buttonsMask": @(buttons), @"leftTrigger": @(lroundf(pad.leftTrigger.value * 255)),
-                   @"rightTrigger": @(lroundf(pad.rightTrigger.value * 255)),
-                   @"leftThumbX": @(StickValue(pad.leftThumbstick.xAxis.value)),
-                   @"leftThumbY": @(StickValue(-pad.leftThumbstick.yAxis.value)),
-                   @"rightThumbX": @(StickValue(pad.rightThumbstick.xAxis.value)),
-                   @"rightThumbY": @(StickValue(-pad.rightThumbstick.yAxis.value))});
+        | (pad.buttonY.isPressed ? 0x8000 : 0)) : 0;
+    const int lt = pad ? (int)lroundf(pad.leftTrigger.value * 255) : 0;
+    const int rt = pad ? (int)lroundf(pad.rightTrigger.value * 255) : 0;
+    const int lx = pad ? StickValue(pad.leftThumbstick.xAxis.value) : 0;
+    const int ly = pad ? StickValue(-pad.leftThumbstick.yAxis.value) : 0;
+    const int rx = pad ? StickValue(pad.rightThumbstick.xAxis.value) : 0;
+    const int ry = pad ? StickValue(-pad.rightThumbstick.yAxis.value) : 0;
+
+    if (!forceImmediate && _hasLastGamepadState &&
+        connected == _lastGamepadConnected && buttons == _lastGamepadButtons &&
+        lt == _lastGamepadLT && rt == _lastGamepadRT &&
+        lx == _lastGamepadLX && ly == _lastGamepadLY &&
+        rx == _lastGamepadRX && ry == _lastGamepadRY) {
+        return;
+    }
+
+    const BOOL urgent = forceImmediate || !_hasLastGamepadState ||
+        connected != _lastGamepadConnected || buttons != _lastGamepadButtons;
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (urgent || (now - _lastGamepadEmitTime) >= 0.010) {
+        [self emitGamepadStateConnected:connected buttons:buttons lt:lt rt:rt lx:lx ly:ly rx:rx ry:ry];
+        return;
+    }
+
+    _gamepadDirty = YES;
+    if (_gamepadFrame) _gamepadFrame.paused = NO;
+}
+
+- (void)flushGamepadState:(CADisplayLink *)frame {
+    if (!_gamepadDirty || !_controller.extendedGamepad) {
+        _gamepadDirty = NO;
+        if (_gamepadFrame) _gamepadFrame.paused = YES;
+        return;
+    }
+    [self sendGamepad:_controller.extendedGamepad forceImmediate:YES];
 }
 
 - (void)attachController:(GCController *)controller {
     if (_controller == controller) return;
     if (_controller) {
         _controller.extendedGamepad.valueChangedHandler = nil;
-        [self sendGamepad:nil];
+        [_gamepadFrame invalidate];
+        _gamepadFrame = nil;
+        _gamepadDirty = NO;
+        [self sendGamepad:nil forceImmediate:YES];
+        _hasLastGamepadState = NO;
         [self setRumbleLeft:0 right:0];
         [_engines removeAllObjects];
     }
     _controller = controller;
     if (!controller) return;
+    _gamepadFrame = [CADisplayLink displayLinkWithTarget:self selector:@selector(flushGamepadState:)];
+    _gamepadFrame.paused = YES;
+    [_gamepadFrame addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     controller.handlerQueue = dispatch_get_main_queue();
     __weak typeof(self) weakSelf = self;
     controller.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *pad, GCControllerElement *element) {
         typeof(self) strongSelf = weakSelf;
-        if (strongSelf && pad == strongSelf->_controller.extendedGamepad) [strongSelf sendGamepad:pad];
+        if (strongSelf && pad == strongSelf->_controller.extendedGamepad) {
+            [strongSelf sendGamepad:pad forceImmediate:NO];
+        }
     };
-    [self sendGamepad:controller.extendedGamepad];
+    [self sendGamepad:controller.extendedGamepad forceImmediate:YES];
 }
 
 - (void)refreshDevices {
