@@ -234,14 +234,14 @@ final class OsmiumNativeBridge: NSObject, FlutterStreamHandler, FlutterSceneLife
     }
   }
 
-  private func hostWindowAndRootView() -> (UIWindow, FlutterViewController?, UIView)? {
+  private func hostWindowAndRootView() -> (UIWindow, OsmiumViewController?, UIView)? {
     let scene = inputEvents.bridge.scene ?? UIApplication.shared.connectedScenes
       .compactMap({ $0 as? UIWindowScene }).first
     let window = scene?.windows.first(where: \.isKeyWindow)
       ?? scene?.windows.first
       ?? UIApplication.shared.windows.first(where: \.isKeyWindow)
     guard let window, let vc = window.rootViewController, let rootView = vc.view else { return nil }
-    return (window, vc as? FlutterViewController, rootView)
+    return (window, vc as? OsmiumViewController, rootView)
   }
 
   private func displaySize() -> (screen: UIScreen, width: Int, height: Int, isPortrait: Bool)? {
@@ -437,7 +437,7 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   private static var nextSyntheticId: Int64 = 1
 
   let syntheticTextureId: Int64
-  private let windowProvider: () -> (UIWindow, FlutterViewController?, UIView)?
+  private let windowProvider: () -> (UIWindow, OsmiumViewController?, UIView)?
   private let lock = NSLock()
   private(set) var surfaceId: Int64 = 0
   private var closed = false
@@ -455,7 +455,7 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   private var cachedPixelFormat: OSType = 0
   private var failedObserver: NSObjectProtocol?
 
-  init(windowProvider: @escaping () -> (UIWindow, FlutterViewController?, UIView)?) {
+  init(windowProvider: @escaping () -> (UIWindow, OsmiumViewController?, UIView)?) {
     Self.nextSyntheticId += 1
     self.syntheticTextureId = Self.nextSyntheticId
     self.windowProvider = windowProvider
@@ -498,12 +498,10 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   }
 
   private func attachIfNeeded() {
-    guard !closed, let (window, flutterVC, rootView) = windowProvider() else { return }
+    guard !closed, let (window, osmiumVC, rootView) = windowProvider() else { return }
     // Ensure FlutterView and its underlying Metal layer stay non-opaque so overlays draw
     // cleanly on top of the native video layer while the video cutout stays transparent.
-    if let flutterVC, flutterVC.isViewOpaque {
-      flutterVC.isViewOpaque = false
-    }
+    osmiumVC?.ensureTransparentSurface()
     if rootView.isOpaque || rootView.layer.isOpaque {
       rootView.isOpaque = false
       rootView.layer.isOpaque = false

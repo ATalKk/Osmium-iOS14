@@ -10,7 +10,7 @@
 @end
 
 @implementation OsmiumViewController
-- (void)applyTransparentSurface {
+- (void)ensureTransparentSurface {
     self.viewOpaque = NO;
     self.view.opaque = NO;
     self.view.layer.opaque = NO;
@@ -21,12 +21,12 @@
     [super viewDidLoad];
     // Allow transparent cutout behind FlutterView during remote sessions so the native
     // AVSampleBufferDisplayLayer hardware overlay renders at 60Hz with zero Flutter GPU pass.
-    [self applyTransparentSurface];
+    [self ensureTransparentSurface];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self applyTransparentSurface];
+    [self ensureTransparentSurface];
 }
 
 - (BOOL)prefersPointerLocked {
