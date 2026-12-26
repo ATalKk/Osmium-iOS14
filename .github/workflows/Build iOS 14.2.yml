@@ -11,8 +11,8 @@ on:
       - 'docs/**'
   workflow_dispatch:
     inputs:
-      use_intel_runner:
-        description: Use an Intel Mac runner instead of Apple Silicon (macos-15)
+      use_arm64_runner:
+        description: Use an Apple Silicon runner (macos-15) instead of Intel (macos-15-intel)
         type: boolean
         default: false
 
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   build-ios14:
-    runs-on: ${{ inputs.use_intel_runner && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ inputs.use_arm64_runner && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 45
     defaults:
       run:
