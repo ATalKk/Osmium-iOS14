@@ -84,6 +84,8 @@ jobs:
           python3 ../scripts/verify_ios14_app.py \
             build/ios/iphoneos/Runner.app \
             --report build/ios14-compatibility-report.txt
+          summary_line="$(grep -E 'PASS|FAIL|Summary|Mach-O' build/ios14-compatibility-report.txt | tail -n 5 | tr '\n' ' ')"
+          echo "::notice title=iOS 14.2 Audit::${summary_line:0:400}"
           {
             echo "### iOS 14.2 Binary Compatibility Audit"
             echo '```text'
@@ -115,6 +117,8 @@ jobs:
               -framework Foundation \
               -o "$test_bin" && "$test_bin"
           } 2>&1 | tee build/lowlatency-benchmark-report.txt || status=$?
+          bench_summary="$(grep -E '^\[PASS\]|New    \(|Legacy \(|ALL TESTS' build/lowlatency-benchmark-report.txt | tr '\n' '|' | sed 's/|/ ; /g')"
+          echo "::notice title=Native LowLatency Benchmark::${bench_summary:0:500}"
           {
             echo "### Native Low-Latency VideoToolbox & Frame-Pacer Verification"
             echo '```text'
