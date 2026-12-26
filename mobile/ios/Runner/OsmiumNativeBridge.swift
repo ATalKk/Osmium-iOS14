@@ -234,14 +234,14 @@ final class OsmiumNativeBridge: NSObject, FlutterStreamHandler, FlutterSceneLife
     }
   }
 
-  private func hostWindowAndRootView() -> (UIWindow, UIView)? {
+  private func hostWindowAndRootView() -> (UIWindow, FlutterViewController?, UIView)? {
     let scene = inputEvents.bridge.scene ?? UIApplication.shared.connectedScenes
       .compactMap({ $0 as? UIWindowScene }).first
     let window = scene?.windows.first(where: \.isKeyWindow)
       ?? scene?.windows.first
       ?? UIApplication.shared.windows.first(where: \.isKeyWindow)
-    guard let window, let rootView = window.rootViewController?.view else { return nil }
-    return (window, rootView)
+    guard let window, let vc = window.rootViewController, let rootView = vc.view else { return nil }
+    return (window, vc as? FlutterViewController, rootView)
   }
 
   private func displaySize() -> (screen: UIScreen, width: Int, height: Int, isPortrait: Bool)? {
@@ -437,7 +437,7 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   private static var nextSyntheticId: Int64 = 1
 
   let syntheticTextureId: Int64
-  private let windowProvider: () -> (UIWindow, UIView)?
+  private let windowProvider: () -> (UIWindow, FlutterViewController?, UIView)?
   private let lock = NSLock()
   private(set) var surfaceId: Int64 = 0
   private var closed = false
@@ -455,7 +455,7 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   private var cachedPixelFormat: OSType = 0
   private var failedObserver: NSObjectProtocol?
 
-  init(windowProvider: @escaping () -> (UIWindow, UIView)?) {
+  init(windowProvider: @escaping () -> (UIWindow, FlutterViewController?, UIView)?) {
     Self.nextSyntheticId += 1
     self.syntheticTextureId = Self.nextSyntheticId
     self.windowProvider = windowProvider
@@ -486,7 +486,7 @@ private final class OsmiumDirectVideoRenderer: NSObject {
     }
 
     let link = CADisplayLink(target: self, selector: #selector(onDisplayLink(_:)))
-    if let (window, _) = windowProvider() {
+    if let (window, _, _) = windowProvider() {
       link.preferredFramesPerSecond = window.screen.maximumFramesPerSecond
     } else {
       link.preferredFramesPerSecond = 60
@@ -498,25 +498,53 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   }
 
   private func attachIfNeeded() {
-    guard !closed, let (window, rootView) = windowProvider() else { return }
-    if containerView.superview !== window {
-      window.backgroundColor = .black
-      window.insertSubview(containerView, belowSubview: rootView)
+    guard !closed, let (window, flutterVC, rootView) = windowProvider() else { return }
+    // Ensure FlutterView and its underlying Metal layer stay non-opaque so overlays draw
+    // cleanly on top of the native video layer while the video cutout stays transparent.
+    if let flutterVC, flutterVC.isViewOpaque {
+      flutterVC.isViewOpaque = false
     }
-    // Ensure FlutterView stays non-opaque even if re-created.
-    if rootView.isOpaque {
+    if rootView.isOpaque || rootView.layer.isOpaque {
       rootView.isOpaque = false
+      rootView.layer.isOpaque = false
       rootView.backgroundColor = .clear
     }
+    // Insert into rootView's ACTUAL superview (e.g. UITransitionView on iOS 14 UIWindowScene,
+    // or UIWindow directly). Calling window.insertSubview(_:belowSubview: rootView) when
+    // rootView.superview != window silently falls back to addSubview() ON TOP of FlutterView!
+    guard let hostSuperview = rootView.superview else { return }
+    if hostSuperview !== window {
+      hostSuperview.isOpaque = false
+      hostSuperview.backgroundColor = .clear
+    }
+    window.backgroundColor = .black
+
+    let needsOrderFix: Bool
+    if containerView.superview !== hostSuperview {
+      containerView.removeFromSuperview()
+      needsOrderFix = true
+    } else if let cIdx = hostSuperview.subviews.firstIndex(of: containerView),
+              let rIdx = hostSuperview.subviews.firstIndex(of: rootView) {
+      needsOrderFix = cIdx > rIdx
+    } else {
+      needsOrderFix = true
+    }
+    if needsOrderFix {
+      hostSuperview.insertSubview(containerView, belowSubview: rootView)
+    }
+    containerView.layer.zPosition = -1000
+    displayLayer.zPosition = -1000
+    rootView.layer.zPosition = 0
   }
 
   func setLayout(clipRect: CGRect, videoRect: CGRect, visible: Bool) {
     guard !closed else { return }
     attachIfNeeded()
-    guard let (window, rootView) = windowProvider() else { return }
+    guard let (_, _, rootView) = windowProvider(),
+          let hostSuperview = rootView.superview else { return }
     let valid = visible && clipRect.width > 1 && clipRect.height > 1 &&
                 videoRect.width > 1 && videoRect.height > 1
-    let convertedClip = rootView.convert(clipRect, to: window)
+    let convertedClip = rootView.convert(clipRect, to: hostSuperview)
     let localVideo = CGRect(
       x: videoRect.minX - clipRect.minX,
       y: videoRect.minY - clipRect.minY,

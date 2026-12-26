@@ -6,11 +6,13 @@ import 'package:flutter/rendering.dart';
 import 'package:osmium_mobile/core/models/host_status.dart';
 import 'package:osmium_mobile/core/theme/osmium_motion.dart';
 import 'package:osmium_mobile/services/session/remote_session_controller.dart';
+import 'package:osmium_mobile/ui/session/widgets/session_signals.dart';
 
 class SessionDisplaySlide extends StatefulWidget {
   const SessionDisplaySlide({
     super.key,
     required this.controller,
+    required this.signals,
     required this.viewport,
     required this.video,
     required this.overlays,
@@ -18,6 +20,7 @@ class SessionDisplaySlide extends StatefulWidget {
   });
 
   final RemoteSessionController controller;
+  final SessionSignals signals;
   final Size viewport;
   final Widget video;
   final List<Widget> overlays;
@@ -196,8 +199,12 @@ class _SessionDisplaySlideState extends State<SessionDisplaySlide>
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (!widget.controller.directVideoLayer)
-                      const ColoredBox(color: Colors.black),
+                    ValueListenableBuilder<SessionVideoInfo>(
+                      valueListenable: widget.signals.video,
+                      builder: (_, info, _) => info.directLayer
+                          ? const SizedBox.shrink()
+                          : const ColoredBox(color: Colors.black),
+                    ),
                     widget.video,
                   ],
                 ),

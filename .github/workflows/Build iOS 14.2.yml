@@ -162,7 +162,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Osmium-iOS14-1.4.0-DirectLayerV3-IPAs
+          name: Osmium-iOS14-1.4.0-DirectLayerV3.1-IPAs
           path: |
             mobile/build/Osmium-iOS14-1.4.0-TrollStore.ipa
             mobile/build/Osmium-iOS14-1.4.0-unsigned.ipa

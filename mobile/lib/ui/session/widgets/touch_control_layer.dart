@@ -1773,6 +1773,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
         return SessionDisplaySlide(
           controller: widget.controller,
+          signals: widget.signals,
           viewport: viewport,
           onPrepare: () {
             _cancelGestures(widget.controller);
