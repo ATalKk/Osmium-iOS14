@@ -11,9 +11,11 @@ fi
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-14.2}"
 build="$TARGET_TEMP_DIR/osmium-engine"
 archs=$(printf '%s' "$ARCHS" | tr ' ' ';')
+first_arch="${archs%%;*}"
 cmake -S "$SRCROOT/../native" -B "$build" -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=iOS \
+    -DCMAKE_SYSTEM_PROCESSOR="$first_arch" \
     -DCMAKE_OSX_SYSROOT="$(xcrun --sdk "$PLATFORM_NAME" --show-sdk-path)" \
     -DCMAKE_OSX_ARCHITECTURES="$archs" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET"
