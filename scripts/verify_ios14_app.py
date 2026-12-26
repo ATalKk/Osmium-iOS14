@@ -55,6 +55,7 @@ REQUIRED_EXPORTS = (
     "OsmiumMobile_GetPresentationMetrics",
     "OsmiumMac_CreateFrameSink",
     "OsmiumMac_CopyPixelBufferEx",
+    "OsmiumMac_PopPendingPixelBuffer",
     "OsmiumMac_IsHardwareDecodeSupported",
     "OsmiumMobile_GetBuildCommit",
 )

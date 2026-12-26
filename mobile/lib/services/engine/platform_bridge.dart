@@ -8,10 +8,12 @@ class NativeSurfaceInfo {
   const NativeSurfaceInfo({
     required this.textureId,
     required this.surfaceHandleId,
+    this.directLayer = false,
   });
 
   final int textureId;
   final int surfaceHandleId;
+  final bool directLayer;
 }
 
 /// Physical screen characteristics reported by the native Android layer.
@@ -506,10 +508,38 @@ class PlatformBridge {
       return NativeSurfaceInfo(
         textureId: (res['textureId'] as num?)?.toInt() ?? -1,
         surfaceHandleId: (res['surfaceHandleId'] as num?)?.toInt() ?? 0,
+        directLayer: res['directLayer'] == true,
       );
     } catch (_) {
       return null;
     }
+  }
+
+  Future<void> setDirectVideoLayout({
+    required double clipX,
+    required double clipY,
+    required double clipW,
+    required double clipH,
+    required double videoX,
+    required double videoY,
+    required double videoW,
+    required double videoH,
+    required bool visible,
+  }) async {
+    if (!Platform.isIOS) return;
+    try {
+      await _methodChannel.invokeMethod<void>('setDirectVideoLayout', {
+        'clipX': clipX,
+        'clipY': clipY,
+        'clipW': clipW,
+        'clipH': clipH,
+        'videoX': videoX,
+        'videoY': videoY,
+        'videoW': videoW,
+        'videoH': videoH,
+        'visible': visible,
+      });
+    } catch (_) {}
   }
 
   Future<void> resizeSurface({required int width, required int height}) async {

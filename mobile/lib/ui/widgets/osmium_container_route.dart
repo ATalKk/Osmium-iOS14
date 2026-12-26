@@ -126,9 +126,12 @@ class _ContainerTransform extends StatelessWidget {
       animation: animation,
       child: child,
       builder: (context, child) {
-        final Rect? source = reduceMotion ? null : _resolveSource();
         final bool gesture = route.popGestureInProgress;
         final double raw = reduceMotion ? 1.0 : animation.value.clamp(0.0, 1.0);
+        if (!gesture && raw >= 1.0) {
+          return child!;
+        }
+        final Rect? source = reduceMotion ? null : _resolveSource();
         final double grow = gesture ? raw : _growCurve.transform(raw);
         final fallbackCurve = animation.status == AnimationStatus.reverse
             ? MiuixMotion.standardAccelerate

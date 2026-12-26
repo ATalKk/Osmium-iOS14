@@ -55,6 +55,55 @@ namespace osmium::mobile
         if (m_Fn) m_Fn(m_Ctx);
     }
 
+#if defined(OSMIUM_IOS_CLIENT)
+    void AppleFrameSink::RecordPresentedLocked()
+    {
+        const uint64_t nowUs = MobileTransport::NowMicros();
+        if (m_WindowStartUs == 0) m_WindowStartUs = nowUs;
+        ++m_PresentedWindow;
+        if (m_LastPresentUs > 0 && nowUs > m_LastPresentUs)
+        {
+            const uint64_t gapUs = nowUs - m_LastPresentUs;
+            if (gapUs < 250000ULL)
+            {
+                if (gapUs > m_MaxGapUsWindow) m_MaxGapUsWindow = static_cast<uint32_t>(gapUs);
+                if (gapUs > 23000ULL) ++m_StutterWindow;
+            }
+        }
+        m_LastPresentUs = nowUs;
+        if (nowUs - m_WindowStartUs >= 1000000ULL)
+        {
+            const uint64_t dtUs = nowUs - m_WindowStartUs;
+            m_DispFps = static_cast<uint32_t>((m_PresentedWindow * 1000000ULL + dtUs / 2ULL) / dtUs);
+            m_DispMaxGapMs = (m_MaxGapUsWindow + 500U) / 1000U;
+            m_DispStutterPerSec = m_StutterWindow;
+            m_WindowStartUs = nowUs;
+            m_PresentedWindow = 0;
+            m_StutterWindow = 0;
+            m_MaxGapUsWindow = 0;
+        }
+    }
+#endif
+
+    CVPixelBufferRef AppleFrameSink::PopPending()
+    {
+        std::lock_guard<std::mutex> lock(m_Mutex);
+#if defined(OSMIUM_IOS_CLIENT)
+        if (m_Pending.empty()) return nullptr;
+        CVPixelBufferRef next = m_Pending.front();
+        m_Pending.pop_front();
+        if (m_Latest) CVPixelBufferRelease(m_Latest);
+        m_Latest = next;
+        RecordPresentedLocked();
+        CVPixelBufferRetain(m_Latest);
+        return m_Latest;
+#else
+        if (!m_Latest) return nullptr;
+        CVPixelBufferRetain(m_Latest);
+        return m_Latest;
+#endif
+    }
+
     CVPixelBufferRef AppleFrameSink::CopyLatest(bool* outHasMore)
     {
         std::lock_guard<std::mutex> lock(m_Mutex);
@@ -63,52 +112,9 @@ namespace osmium::mobile
         {
             CVPixelBufferRef next = m_Pending.front();
             m_Pending.pop_front();
-            if (!m_Pending.empty())
-            {
-                ++m_ConsecutiveNonEmptyAfterPop;
-                if (m_ConsecutiveNonEmptyAfterPop >= kStandingBacklogResetThreshold)
-                {
-                    // Standing 1-frame backlog across ~300ms of steady arrivals: skip one to snap
-                    // back to minimum latency without disturbing alternating 144Hz->60fps pulldown.
-                    if (next) CVPixelBufferRelease(next);
-                    next = m_Pending.front();
-                    m_Pending.pop_front();
-                    ++m_OverwrittenTotal;
-                    m_ConsecutiveNonEmptyAfterPop = 0;
-                }
-            }
-            else
-            {
-                m_ConsecutiveNonEmptyAfterPop = 0;
-            }
-
             if (m_Latest) CVPixelBufferRelease(m_Latest);
             m_Latest = next;
-
-            const uint64_t nowUs = MobileTransport::NowMicros();
-            if (m_WindowStartUs == 0) m_WindowStartUs = nowUs;
-            ++m_PresentedWindow;
-            if (m_LastPresentUs > 0 && nowUs > m_LastPresentUs)
-            {
-                const uint64_t gapUs = nowUs - m_LastPresentUs;
-                if (gapUs < 250000ULL)
-                {
-                    if (gapUs > m_MaxGapUsWindow) m_MaxGapUsWindow = static_cast<uint32_t>(gapUs);
-                    if (gapUs > 23000ULL) ++m_StutterWindow;
-                }
-            }
-            m_LastPresentUs = nowUs;
-            if (nowUs - m_WindowStartUs >= 1000000ULL)
-            {
-                const uint64_t dtUs = nowUs - m_WindowStartUs;
-                m_DispFps = static_cast<uint32_t>((m_PresentedWindow * 1000000ULL + dtUs / 2ULL) / dtUs);
-                m_DispMaxGapMs = (m_MaxGapUsWindow + 500U) / 1000U;
-                m_DispStutterPerSec = m_StutterWindow;
-                m_WindowStartUs = nowUs;
-                m_PresentedWindow = 0;
-                m_StutterWindow = 0;
-                m_MaxGapUsWindow = 0;
-            }
+            RecordPresentedLocked();
         }
         if (outHasMore) *outHasMore = !m_Pending.empty();
 #else
@@ -769,15 +775,30 @@ namespace osmium::mobile
         }
 
 #if defined(OSMIUM_IOS_CLIENT)
-        // Use hardware-native NV12 (420v) for SDR 4:2:0 on iOS so VideoToolbox avoids
-        // per-frame YUV->32BGRA conversion and cuts memory bandwidth by ~62% on A12.
+        // Direct AVSampleBufferDisplayLayer mode on iOS: pass NULL destination attributes for
+        // SDR 4:2:0 so AppleAVE outputs its native zero-conversion compressed/tiled IOSurface
+        // directly to the hardware DisplayPipe overlay without Metal layout overhead.
         const bool isYuv444 = (frame.colorFlags & proto::kVideoFlagYuv444) != 0;
-        int32_t pixelFormat = isHdr
-            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            : (isYuv444 ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        CFDictionaryRef attrs = nullptr;
+        if (isHdr || isYuv444)
+        {
+            int32_t pixelFormat = isHdr
+                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                : kCVPixelFormatType_32BGRA;
+            CFNumberRef pf = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
+            CFDictionaryRef ioSurface = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0,
+                                                           &kCFTypeDictionaryKeyCallBacks,
+                                                           &kCFTypeDictionaryValueCallBacks);
+            const void* attrKeys[] = {kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
+                                      kCVPixelBufferMetalCompatibilityKey};
+            const void* attrValues[] = {pf, ioSurface, kCFBooleanTrue};
+            attrs = CFDictionaryCreate(kCFAllocatorDefault, attrKeys, attrValues, 3,
+                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            CFRelease(ioSurface);
+            CFRelease(pf);
+        }
 #else
         int32_t pixelFormat = isHdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
-#endif
         CFNumberRef pf = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
         CFDictionaryRef ioSurface = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0,
                                                        &kCFTypeDictionaryKeyCallBacks,
@@ -787,14 +808,15 @@ namespace osmium::mobile
         const void* attrValues[] = {pf, ioSurface, kCFBooleanTrue};
         CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, attrKeys, attrValues, 3,
                                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFRelease(ioSurface);
+        CFRelease(pf);
+#endif
 
         VTDecompressionOutputCallbackRecord cb{};
         cb.decompressionOutputCallback = &AppleVideoDecoder::OnDecoded;
         cb.decompressionOutputRefCon = this;
         const OSStatus st = VTDecompressionSessionCreate(kCFAllocatorDefault, m_Format, spec, attrs, &cb, &m_Session);
-        CFRelease(attrs);
-        CFRelease(ioSurface);
-        CFRelease(pf);
+        if (attrs) CFRelease(attrs);
         if (spec) CFRelease(spec);
         if (st != noErr || !m_Session)
         {
@@ -1229,6 +1251,12 @@ extern "C"
         CVPixelBufferRef pb = sink ? sink->CopyLatest(&hasMore) : nullptr;
         if (outHasMore) *outHasMore = hasMore ? 1 : 0;
         return pb;
+    }
+
+    OSMIUM_MOBILE_API CVPixelBufferRef OsmiumMac_PopPendingPixelBuffer(int64_t id)
+    {
+        auto sink = osmium::mobile::AcquireAppleFrameSink(id);
+        return sink ? sink->PopPending() : nullptr;
     }
 
     OSMIUM_MOBILE_API int32_t OsmiumMac_IsHardwareDecodeSupported(int32_t codecId)

@@ -1021,10 +1021,15 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
         }
         await _exitSession();
       },
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        resizeToAvoidBottomInset: false,
-        body: Stack(
+      child: ValueListenableBuilder<SessionVideoInfo>(
+        valueListenable: _signals.video,
+        builder: (_, video, body) => Scaffold(
+          backgroundColor:
+              video.directLayer ? Colors.transparent : Colors.black,
+          resizeToAvoidBottomInset: false,
+          body: body,
+        ),
+        child: Stack(
           children: [
             SessionView(
               controller: _session,

@@ -10,19 +10,25 @@ import 'package:osmium_mobile/services/session/remote_session_controller.dart';
 /// Immutable snapshot of what the video surface needs to know.
 @immutable
 class SessionVideoInfo {
-  const SessionVideoInfo({this.textureId, this.size = Size.zero});
+  const SessionVideoInfo({
+    this.textureId,
+    this.size = Size.zero,
+    this.directLayer = false,
+  });
 
   final int? textureId;
   final Size size;
+  final bool directLayer;
 
   @override
   bool operator ==(Object other) =>
       other is SessionVideoInfo &&
       other.textureId == textureId &&
-      other.size == size;
+      other.size == size &&
+      other.directLayer == directLayer;
 
   @override
-  int get hashCode => Object.hash(textureId, size);
+  int get hashCode => Object.hash(textureId, size, directLayer);
 }
 
 /// Fans the controller's single `ChangeNotifier` out into one listenable per
@@ -142,6 +148,7 @@ class SessionSignals {
 
     final nextVideo = SessionVideoInfo(
       textureId: _controller.textureId,
+      directLayer: _controller.directVideoLayer,
       size: Size(
         (nextStats.videoWidth > 0 ? nextStats.videoWidth : nextHost.streamWidth)
             .toDouble(),

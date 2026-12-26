@@ -141,6 +141,7 @@ class _SessionDisplaySlideState extends State<SessionDisplaySlide>
     final host = controller.hostStatus;
     if (change == null ||
         _reduced ||
+        controller.directVideoLayer ||
         controller.textureId == null ||
         host.requiresSecureDesktopInput ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
@@ -195,7 +196,8 @@ class _SessionDisplaySlideState extends State<SessionDisplaySlide>
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    const ColoredBox(color: Colors.black),
+                    if (!widget.controller.directVideoLayer)
+                      const ColoredBox(color: Colors.black),
                     widget.video,
                   ],
                 ),

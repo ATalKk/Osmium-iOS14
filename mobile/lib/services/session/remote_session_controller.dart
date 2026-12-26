@@ -456,6 +456,8 @@ class RemoteSessionController extends ChangeNotifier {
 
   int? _textureId;
   int? get textureId => _textureId;
+  bool _directVideoLayer = false;
+  bool get directVideoLayer => _directVideoLayer;
 
   int _surfaceHandleId = 0;
 
@@ -1694,6 +1696,7 @@ class RemoteSessionController extends ChangeNotifier {
     }
 
     _textureId = surface.textureId;
+    _directVideoLayer = surface.directLayer;
     _surfaceHandleId = surface.surfaceHandleId;
 
     _sessionHandle = engine.startSession(
@@ -4575,6 +4578,7 @@ class RemoteSessionController extends ChangeNotifier {
 
     if (textureId != null) {
       _textureId = null;
+      _directVideoLayer = false;
       _surfaceHandleId = 0;
       await platformBridge.destroySurface(textureId);
     }

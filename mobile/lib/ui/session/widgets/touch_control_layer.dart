@@ -157,6 +157,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
   double _liftGoal = 0.0;
   EdgeInsets _padding = EdgeInsets.zero;
   Rect? _restingVideo;
+  Rect? _pendingDirectLocalRect;
+  bool _pendingDirectActive = false;
+  bool _directSyncScheduled = false;
+  Rect? _lastDirectClipRect;
+  Rect? _lastDirectVideoRect;
+  bool _lastDirectActive = false;
   late final AnimationController _liftAnim;
 
   // Virtual cursor normalized coordinates [0..1] for precisionMouse mode.
@@ -431,7 +437,62 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _liftAnim.dispose();
     _cursorNorm.dispose();
     _dockAlignment.dispose();
+    if (_lastDirectActive) {
+      _lastDirectActive = false;
+      unawaited(
+        widget.controller.platformBridge.setDirectVideoLayout(
+          clipX: 0,
+          clipY: 0,
+          clipW: 0,
+          clipH: 0,
+          videoX: 0,
+          videoY: 0,
+          videoW: 0,
+          videoH: 0,
+          visible: false,
+        ),
+      );
+    }
     super.dispose();
+  }
+
+  void _scheduleDirectVideoSync(Rect? localVideoRect, bool active) {
+    _pendingDirectLocalRect = localVideoRect;
+    _pendingDirectActive = active;
+    if (_directSyncScheduled) return;
+    _directSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _directSyncScheduled = false;
+      if (!mounted) return;
+      final ro = context.findRenderObject();
+      if (ro is! RenderBox || !ro.attached || !ro.hasSize) return;
+      final origin = ro.localToGlobal(Offset.zero);
+      final clipRect = origin & ro.size;
+      final local = _pendingDirectLocalRect;
+      final videoRect = local == null ? Rect.zero : local.shift(origin);
+      final visible = _pendingDirectActive && local != null;
+      if (_lastDirectActive == visible &&
+          _lastDirectClipRect == clipRect &&
+          _lastDirectVideoRect == videoRect) {
+        return;
+      }
+      _lastDirectActive = visible;
+      _lastDirectClipRect = clipRect;
+      _lastDirectVideoRect = videoRect;
+      unawaited(
+        widget.controller.platformBridge.setDirectVideoLayout(
+          clipX: clipRect.left,
+          clipY: clipRect.top,
+          clipW: clipRect.width,
+          clipH: clipRect.height,
+          videoX: videoRect.left,
+          videoY: videoRect.top,
+          videoW: videoRect.width,
+          videoH: videoRect.height,
+          visible: visible,
+        ),
+      );
+    });
   }
 
   void _followKeyboard() => _updateLift(trackKeyboard: true);
@@ -1721,8 +1782,22 @@ class TouchControlLayerState extends State<TouchControlLayer>
             valueListenable: widget.signals.video,
             builder: (context, info, _) {
               final id = info.textureId;
-              if (id == null || id < 0) return const SizedBox.shrink();
+              if (id == null || id < 0) {
+                if (info.directLayer || _lastDirectActive) {
+                  _scheduleDirectVideoSync(null, false);
+                }
+                return const SizedBox.shrink();
+              }
               final rect = _rectForPixels(viewport, info.size);
+              if (info.directLayer) {
+                // Native AVSampleBufferDisplayLayer renders directly beneath the transparent
+                // FlutterView at exact hardware VSync with zero Flutter Impeller GPU pass.
+                _scheduleDirectVideoSync(rect, true);
+                return const SizedBox.shrink();
+              }
+              if (_lastDirectActive) {
+                _scheduleDirectVideoSync(null, false);
+              }
               return Positioned.fromRect(
                 rect: rect,
                 child: RepaintBoundary(

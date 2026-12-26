@@ -6,4 +6,5 @@ int64_t OsmiumMac_CreateFrameSink(void *_Nullable context, void (*_Nonnull frame
 void OsmiumMac_DestroyFrameSink(int64_t id);
 CVPixelBufferRef _Nullable OsmiumMac_CopyPixelBuffer(int64_t id) CF_RETURNS_RETAINED;
 CVPixelBufferRef _Nullable OsmiumMac_CopyPixelBufferEx(int64_t id, int32_t *_Nullable outHasMore) CF_RETURNS_RETAINED;
+CVPixelBufferRef _Nullable OsmiumMac_PopPendingPixelBuffer(int64_t id) CF_RETURNS_RETAINED;
 const char *_Nonnull OsmiumMobile_GetBuildCommit(void);

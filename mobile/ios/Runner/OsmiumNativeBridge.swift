@@ -1,15 +1,16 @@
 import AVFoundation
+import CoreMedia
 import CoreVideo
 import Flutter
+import QuartzCore
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
 
 
 final class OsmiumNativeBridge: NSObject, FlutterStreamHandler, FlutterSceneLifeCycleDelegate {
-  private let registry: FlutterTextureRegistry
   private let inputEvents = OsmiumInputEvents()
-  private var video: OsmiumVideoTexture?
+  private var video: OsmiumDirectVideoRenderer?
   private var linkSink: FlutterEventSink?
   private var pendingLink: String?
   private var lastWrite: (stamp: Data, revision: Int)?
@@ -17,7 +18,6 @@ final class OsmiumNativeBridge: NSObject, FlutterStreamHandler, FlutterSceneLife
   private let remoteClipboardMarker = "org.osmium.clipboard.remote"
 
   init(registrar: FlutterPluginRegistrar) {
-    registry = registrar.textures()
     super.init()
     NotificationCenter.default.addObserver(self, selector: #selector(clearIfDisconnected),
         name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -46,10 +46,12 @@ final class OsmiumNativeBridge: NSObject, FlutterStreamHandler, FlutterSceneLife
   func sceneDidBecomeActive(_ scene: UIScene) {
     inputEvents.bridge.scene = scene as? UIWindowScene
     inputEvents.bridge.setForeground(true)
+    video?.setForeground(true)
   }
 
   func sceneWillResignActive(_ scene: UIScene) {
     inputEvents.bridge.setForeground(false)
+    video?.setForeground(false)
   }
 
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) -> Bool {
@@ -105,19 +107,43 @@ final class OsmiumNativeBridge: NSObject, FlutterStreamHandler, FlutterSceneLife
     case "createSurface":
       video?.close()
       video = nil
-      let texture = OsmiumVideoTexture(registry: registry)
-      guard let textureId = texture.textureId, textureId >= 0, texture.surfaceId > 0 else {
-        texture.close()
-        result(FlutterError(code: "texture", message: "无法创建视频纹理", details: nil))
+      let renderer = OsmiumDirectVideoRenderer { [weak self] in
+        self?.hostWindowAndRootView()
+      }
+      guard renderer.surfaceId > 0 else {
+        renderer.close()
+        result(FlutterError(code: "texture", message: "无法创建视频渲染层", details: nil))
         return
       }
-      video = texture
+      video = renderer
       try? configureAudio(microphone: false)
-      result(["textureId": textureId, "surfaceHandleId": texture.surfaceId])
+      result([
+        "textureId": renderer.syntheticTextureId,
+        "surfaceHandleId": renderer.surfaceId,
+        "directLayer": true,
+      ])
+    case "setDirectVideoLayout":
+      if let renderer = video {
+        let clipX = (args?["clipX"] as? NSNumber)?.doubleValue ?? 0
+        let clipY = (args?["clipY"] as? NSNumber)?.doubleValue ?? 0
+        let clipW = (args?["clipW"] as? NSNumber)?.doubleValue ?? 0
+        let clipH = (args?["clipH"] as? NSNumber)?.doubleValue ?? 0
+        let vidX = (args?["videoX"] as? NSNumber)?.doubleValue ?? 0
+        let vidY = (args?["videoY"] as? NSNumber)?.doubleValue ?? 0
+        let vidW = (args?["videoW"] as? NSNumber)?.doubleValue ?? 0
+        let vidH = (args?["videoH"] as? NSNumber)?.doubleValue ?? 0
+        let visible = (args?["visible"] as? Bool) == true
+        renderer.setLayout(
+          clipRect: CGRect(x: clipX, y: clipY, width: clipW, height: clipH),
+          videoRect: CGRect(x: vidX, y: vidY, width: vidW, height: vidH),
+          visible: visible
+        )
+      }
+      result(nil)
     case "rebindSurface":
       result(video?.rebindSurface() ?? 0)
     case "destroySurface":
-      guard let id = args?["textureId"] as? Int64, video?.textureId == id else {
+      guard let id = args?["textureId"] as? Int64, video?.syntheticTextureId == id else {
         result(nil)
         return
       }
@@ -206,6 +232,16 @@ final class OsmiumNativeBridge: NSObject, FlutterStreamHandler, FlutterSceneLife
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  private func hostWindowAndRootView() -> (UIWindow, UIView)? {
+    let scene = inputEvents.bridge.scene ?? UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene }).first
+    let window = scene?.windows.first(where: \.isKeyWindow)
+      ?? scene?.windows.first
+      ?? UIApplication.shared.windows.first(where: \.isKeyWindow)
+    guard let window, let rootView = window.rootViewController?.view else { return nil }
+    return (window, rootView)
   }
 
   private func displaySize() -> (screen: UIScreen, width: Int, height: Int, isPortrait: Bool)? {
@@ -394,24 +430,132 @@ private final class OsmiumInputEvents: NSObject, FlutterStreamHandler {
   }
 }
 
-private final class OsmiumVideoTexture: NSObject, FlutterTexture {
-  private let registry: FlutterTextureRegistry
-  private let frameLock = NSLock()
-  private var framePending = false
-  private(set) var textureId: Int64?
-  private(set) var surfaceId: Int64 = 0
+/// Direct hardware-overlay video renderer backed by AVSampleBufferDisplayLayer + CADisplayLink
+/// mounted underneath the transparent FlutterView. Bypasses FlutterTexture / Impeller Metal
+/// fragment shaders completely so A12 DisplayPipe scans out decoded frames at rock-solid 60Hz.
+private final class OsmiumDirectVideoRenderer: NSObject {
+  private static var nextSyntheticId: Int64 = 1
 
-  init(registry: FlutterTextureRegistry) {
-    self.registry = registry
+  let syntheticTextureId: Int64
+  private let windowProvider: () -> (UIWindow, UIView)?
+  private let lock = NSLock()
+  private(set) var surfaceId: Int64 = 0
+  private var closed = false
+  private var foreground = true
+  private var linkPaused = true
+  private var wakeScheduled = false
+  private var idleTicks = 0
+
+  private let containerView: UIView
+  private let displayLayer: AVSampleBufferDisplayLayer
+  private var displayLink: CADisplayLink?
+  private var cachedFormat: CMVideoFormatDescription?
+  private var cachedWidth: Int = 0
+  private var cachedHeight: Int = 0
+  private var cachedPixelFormat: OSType = 0
+  private var failedObserver: NSObjectProtocol?
+
+  init(windowProvider: @escaping () -> (UIWindow, UIView)?) {
+    Self.nextSyntheticId += 1
+    self.syntheticTextureId = Self.nextSyntheticId
+    self.windowProvider = windowProvider
+
+    let container = UIView(frame: .zero)
+    container.backgroundColor = .black
+    container.clipsToBounds = true
+    container.isUserInteractionEnabled = false
+    container.isHidden = true
+
+    let layer = AVSampleBufferDisplayLayer()
+    layer.videoGravity = .resize
+    layer.backgroundColor = UIColor.black.cgColor
+    container.layer.addSublayer(layer)
+
+    self.containerView = container
+    self.displayLayer = layer
     super.init()
+
     _ = rebindSurface()
-    textureId = registry.register(self)
+
+    failedObserver = NotificationCenter.default.addObserver(
+      forName: .AVSampleBufferDisplayLayerFailedToDecode,
+      object: layer,
+      queue: .main
+    ) { [weak self] _ in
+      self?.displayLayer.flush()
+    }
+
+    let link = CADisplayLink(target: self, selector: #selector(onDisplayLink(_:)))
+    if let (window, _) = windowProvider() {
+      link.preferredFramesPerSecond = window.screen.maximumFramesPerSecond
+    } else {
+      link.preferredFramesPerSecond = 60
+    }
+    link.isPaused = true
+    link.add(to: .main, forMode: .common)
+    displayLink = link
+    attachIfNeeded()
+  }
+
+  private func attachIfNeeded() {
+    guard !closed, let (window, rootView) = windowProvider() else { return }
+    if containerView.superview !== window {
+      window.backgroundColor = .black
+      window.insertSubview(containerView, belowSubview: rootView)
+    }
+    // Ensure FlutterView stays non-opaque even if re-created.
+    if rootView.isOpaque {
+      rootView.isOpaque = false
+      rootView.backgroundColor = .clear
+    }
+  }
+
+  func setLayout(clipRect: CGRect, videoRect: CGRect, visible: Bool) {
+    guard !closed else { return }
+    attachIfNeeded()
+    guard let (window, rootView) = windowProvider() else { return }
+    let valid = visible && clipRect.width > 1 && clipRect.height > 1 &&
+                videoRect.width > 1 && videoRect.height > 1
+    let convertedClip = rootView.convert(clipRect, to: window)
+    let localVideo = CGRect(
+      x: videoRect.minX - clipRect.minX,
+      y: videoRect.minY - clipRect.minY,
+      width: videoRect.width,
+      height: videoRect.height
+    )
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    containerView.frame = convertedClip
+    displayLayer.frame = localVideo
+    containerView.isHidden = !valid
+    CATransaction.commit()
+  }
+
+  func setForeground(_ active: Bool) {
+    lock.lock()
+    foreground = active
+    let isClosed = closed
+    lock.unlock()
+    guard !isClosed else { return }
+    if !active {
+      lock.lock()
+      linkPaused = true
+      lock.unlock()
+      displayLink?.isPaused = true
+    } else {
+      displayLayer.flush()
+      idleTicks = 0
+      lock.lock()
+      linkPaused = false
+      lock.unlock()
+      displayLink?.isPaused = false
+    }
   }
 
   func rebindSurface() -> Int64 {
     let replacement = OsmiumMac_CreateFrameSink(Unmanaged.passUnretained(self).toOpaque()) { context in
       guard let context else { return }
-      Unmanaged<OsmiumVideoTexture>.fromOpaque(context).takeUnretainedValue().frameReady()
+      Unmanaged<OsmiumDirectVideoRenderer>.fromOpaque(context).takeUnretainedValue().frameReady()
     }
     guard replacement > 0 else { return 0 }
     replaceSurface(with: replacement)
@@ -419,45 +563,140 @@ private final class OsmiumVideoTexture: NSObject, FlutterTexture {
   }
 
   private func replaceSurface(with id: Int64) {
-    frameLock.lock()
+    lock.lock()
     let old = surfaceId
     surfaceId = id
-    frameLock.unlock()
+    lock.unlock()
     if old > 0 { OsmiumMac_DestroyFrameSink(old) }
   }
 
+  /// Called from VideoToolbox's callback thread when a decoded frame enters AppleFrameSink.
+  /// During steady 60fps video, displayLink is already running so this does ZERO main-thread dispatches!
   private func frameReady() {
-    frameLock.lock()
-    if framePending {
-      frameLock.unlock()
+    lock.lock()
+    if closed || !foreground {
+      lock.unlock()
       return
     }
-    framePending = true
-    frameLock.unlock()
-    DispatchQueue.main.async(qos: .userInteractive) { [weak self] in
-      guard let self else { return }
-      self.frameLock.lock()
-      self.framePending = false
-      self.frameLock.unlock()
-      if let id = self.textureId { self.registry.textureFrameAvailable(id) }
+    let needsWake = linkPaused && !wakeScheduled
+    if needsWake { wakeScheduled = true }
+    lock.unlock()
+    if needsWake {
+      DispatchQueue.main.async(qos: .userInteractive) { [weak self] in
+        guard let self else { return }
+        self.lock.lock()
+        self.wakeScheduled = false
+        let active = !self.closed && self.foreground
+        if active { self.linkPaused = false }
+        self.lock.unlock()
+        if active {
+          self.idleTicks = 0
+          self.displayLink?.isPaused = false
+        }
+      }
     }
   }
 
-  func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
-    frameLock.lock()
+  @objc private func onDisplayLink(_ link: CADisplayLink) {
+    lock.lock()
+    let active = !closed && foreground
     let id = surfaceId
-    frameLock.unlock()
-    var hasMore: Int32 = 0
-    let buffer = OsmiumMac_CopyPixelBufferEx(id, &hasMore)
-    if hasMore != 0 {
-      frameReady()
+    lock.unlock()
+    guard active, id > 0 else {
+      lock.lock()
+      linkPaused = true
+      lock.unlock()
+      link.isPaused = true
+      return
     }
-    return buffer.map { Unmanaged.passRetained($0) }
+
+    guard let pixelBuffer = OsmiumMac_PopPendingPixelBuffer(id) else {
+      idleTicks += 1
+      if idleTicks >= 15 {
+        lock.lock()
+        linkPaused = true
+        lock.unlock()
+        link.isPaused = true
+      }
+      return
+    }
+    idleTicks = 0
+
+    if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
+      displayLayer.flush()
+    }
+
+    guard let sampleBuffer = makeSampleBuffer(from: pixelBuffer) else { return }
+    if displayLayer.isReadyForMoreMediaData {
+      displayLayer.enqueue(sampleBuffer)
+      if displayLayer.status == .failed {
+        displayLayer.flush()
+        if displayLayer.isReadyForMoreMediaData {
+          displayLayer.enqueue(sampleBuffer)
+        }
+      }
+    }
+  }
+
+  private func makeSampleBuffer(from pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
+    let w = CVPixelBufferGetWidth(pixelBuffer)
+    let h = CVPixelBufferGetHeight(pixelBuffer)
+    let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
+    if cachedFormat == nil || cachedWidth != w || cachedHeight != h || cachedPixelFormat != fmt {
+      var desc: CMVideoFormatDescription?
+      let status = CMVideoFormatDescriptionCreateForImageBuffer(
+        allocator: kCFAllocatorDefault,
+        imageBuffer: pixelBuffer,
+        formatDescriptionOut: &desc
+      )
+      guard status == noErr, let desc else { return nil }
+      cachedFormat = desc
+      cachedWidth = w
+      cachedHeight = h
+      cachedPixelFormat = fmt
+    }
+    guard let formatDesc = cachedFormat else { return nil }
+
+    var timing = CMSampleTimingInfo(
+      duration: .invalid,
+      presentationTimeStamp: .invalid,
+      decodeTimeStamp: .invalid
+    )
+    var sampleBuffer: CMSampleBuffer?
+    let st = CMSampleBufferCreateReadyWithImageBuffer(
+      allocator: kCFAllocatorDefault,
+      imageBuffer: pixelBuffer,
+      formatDescription: formatDesc,
+      sampleTiming: &timing,
+      sampleBufferOut: &sampleBuffer
+    )
+    guard st == noErr, let sb = sampleBuffer else { return nil }
+    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true),
+       CFArrayGetCount(attachments) > 0 {
+      let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+      CFDictionarySetValue(
+        dict,
+        Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+        Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+      )
+    }
+    return sb
   }
 
   func close() {
+    lock.lock()
+    closed = true
+    lock.unlock()
+    displayLink?.invalidate()
+    displayLink = nil
     replaceSurface(with: 0)
-    if let id = textureId, id >= 0 { registry.unregisterTexture(id) }
-    textureId = nil
+    if let obs = failedObserver {
+      NotificationCenter.default.removeObserver(obs)
+      failedObserver = nil
+    }
+    displayLayer.flushAndRemoveImage()
+    containerView.isHidden = true
+    containerView.removeFromSuperview()
+    cachedFormat = nil
   }
 }

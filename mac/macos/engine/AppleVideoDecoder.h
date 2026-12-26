@@ -51,7 +51,11 @@ namespace osmium::mobile
         // is already waiting for the next VSync.
         CVPixelBufferRef CopyLatest(bool* outHasMore = nullptr);
 
-        // Returns real presentation telemetry measured at Flutter rasterizer CopyLatest() calls.
+        // Pops the next undisplayed frame (+1 retained) for direct VSync presentation,
+        // or returns nullptr when no new frame has arrived since the previous VSync.
+        CVPixelBufferRef PopPending();
+
+        // Returns real presentation telemetry measured at presentation calls.
         void GetMetrics(AppleFrameSinkMetrics& outMetrics);
 
         // No callbacks after this returns.
@@ -63,10 +67,9 @@ namespace osmium::mobile
         FrameReadyFn m_Fn;
         CVPixelBufferRef m_Latest = nullptr;
 #if defined(OSMIUM_IOS_CLIENT)
+        void RecordPresentedLocked();
         static constexpr size_t kMaxPendingFrames = 2;
-        static constexpr uint32_t kStandingBacklogResetThreshold = 18;
         std::deque<CVPixelBufferRef> m_Pending;
-        uint32_t m_ConsecutiveNonEmptyAfterPop = 0;
         uint64_t m_LastPresentUs = 0;
         uint64_t m_WindowStartUs = 0;
         uint32_t m_PresentedWindow = 0;
