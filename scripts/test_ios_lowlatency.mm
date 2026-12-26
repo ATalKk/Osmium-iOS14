@@ -446,6 +446,16 @@ namespace
             const OSType fmt = CVPixelBufferGetPixelFormatType(pb);
             const size_t w = CVPixelBufferGetWidth(pb);
             const size_t h = CVPixelBufferGetHeight(pb);
+            if (fmt != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            {
+                CVPixelBufferRelease(pb);
+                Fail("Expected explicit NV12 (420v) pixel format for fastest iOS 14.2 A12 decode");
+            }
+            if (!CVPixelBufferGetIOSurface(pb))
+            {
+                CVPixelBufferRelease(pb);
+                Fail("Expected IOSurface-backed CVPixelBuffer for zero-copy AVSampleBufferDisplayLayer");
+            }
             if (w != kWidth || h != kHeight)
             {
                 CVPixelBufferRelease(pb);
@@ -508,9 +518,9 @@ namespace
             static_cast<char>(lastFmt & 0xFF),
             '\0',
         };
-        std::printf("[PASS] %s 1080p60 native attrs=NULL -> AVSampleBufferDisplayLayer (%d/%d frames, fmt='%s', hw=%d):\n"
+        std::printf("[PASS] %s 1080p60 explicit NV12+IOSurface -> AVSampleBufferDisplayLayer (%d/%d frames, fmt='%s', hw=%d):\n"
                     "       Legacy (32BGRA + 1xRT sync)   : min=%.2fms avg=%.2fms p50=%.2fms p95=%.2fms max=%.2fms\n"
-                    "       New    (Native + Async direct): min=%.2fms avg=%.2fms p50=%.2fms p95=%.2fms max=%.2fms\n",
+                    "       New    (NV12   + Async direct): min=%.2fms avg=%.2fms p50=%.2fms p95=%.2fms max=%.2fms\n",
                     label, totalDecoded, kFrames, fourcc, OsmiumMac_IsHardwareDecodeSupported(codecId),
                     legacyStats.minMs, legacyStats.avgMs, legacyStats.p50Ms, legacyStats.p95Ms, legacyStats.maxMs,
                     stats.minMs, stats.avgMs, stats.p50Ms, stats.p95Ms, stats.maxMs);
@@ -543,88 +553,43 @@ namespace
         std::vector<CVPixelBufferRef> pool;
         for (int i = 0; i < 4; ++i) pool.push_back(MakeSyntheticNv12Frame(64, 64, i));
 
-        // 1. Combined worst-case proof: exact 144Hz->60fps [2,3,2,3,2] pulldown PLUS
-        //    real RTX 5070 NVENC encode spikes (+5ms every 15 frames, matching actual PC logs)
-        //    against a 60.00Hz CADisplayLink pulling via PopPending() over 300 frames (5 seconds).
-        constexpr int kSimFrames = 300;
-        constexpr uint64_t kPulldownTicks[5] = {2, 3, 2, 3, 2};
-        std::vector<uint64_t> arrivalUs;
-        uint64_t tickAcc = 0;
-        for (int i = 0; i < kSimFrames; ++i)
-        {
-            const uint64_t captureUs = (tickAcc * 1000000ULL + 72ULL) / 144ULL;
-            // Realistic host NVENC relative spike (+5ms above baseline every 15 frames, matching RTX 5070 logs)
-            const uint64_t spikeUs = (i % 15 == 7) ? 5000ULL : 0ULL;
-            arrivalUs.push_back(1000ULL + captureUs + spikeUs);
-            tickAcc += kPulldownTicks[i % 5];
-        }
-
-        int oldSlotOccupied = 0;
-        int oldOverwritten = 0;
-        int oldRepeatedVsyncs = 0;
-        int oldUniquePresents = 0;
-
+        // 1. Zero-queue direct-push proof: immediate PopPending() on every Present()
+        //    guarantees 0 standing backlog frames (minimum input-to-photon latency).
         std::atomic<int> wakeCount{0};
-        auto sink = std::make_shared<AppleFrameSink>(&wakeCount, [](void* ctx) {
+        auto directSink = std::make_shared<AppleFrameSink>(&wakeCount, [](void* ctx) {
             static_cast<std::atomic<int>*>(ctx)->fetch_add(1, std::memory_order_relaxed);
         });
-        int newUniquePresents = 0;
-        int newSteadyStutters = 0;
-
-        size_t ai = 0;
-        for (int v = 1; v <= kSimFrames + 3; ++v)
+        for (int i = 0; i < 120; ++i)
         {
-            const uint64_t vsyncUs = static_cast<uint64_t>(v) * 16667ULL;
-            while (ai < arrivalUs.size() && arrivalUs[ai] <= vsyncUs)
-            {
-                if (oldSlotOccupied > 0) ++oldOverwritten;
-                oldSlotOccupied = 1;
-                sink->Present(pool[ai % pool.size()]);
-                ++ai;
-            }
-            if (oldSlotOccupied == 0) ++oldRepeatedVsyncs;
-            else
-            {
-                oldSlotOccupied = 0;
-                ++oldUniquePresents;
-            }
-
-            CVPixelBufferRef pb = sink->PopPending();
-            if (pb)
-            {
-                ++newUniquePresents;
-                CVPixelBufferRelease(pb);
-            }
-            else if (v >= 3 && v <= kSimFrames)
-            {
-                ++newSteadyStutters;
-            }
+            directSink->Present(pool[i % pool.size()]);
+            CVPixelBufferRef pb = directSink->PopPending();
+            if (!pb || pb != pool[i % pool.size()]) Fail("Immediate direct push did not return freshest frame");
+            CVPixelBufferRelease(pb);
+            if (directSink->PopPending() != nullptr) Fail("Expected zero residual backlog after PopPending()");
         }
-
-        AppleFrameSinkMetrics m{};
-        sink->GetMetrics(m);
-        std::printf("[PASS] 144Hz->60fps + NVENC +5ms spike PopPending() proof (300 frames @ 60Hz CADisplayLink):\n"
-                    "       Legacy 1-slot mailbox : unique=%d/300, overwritten=%d, repeated_33ms_vsyncs=%d\n"
-                    "       New 2-slot PopPending : unique=%d/300, overwritten=%u, steady_33ms_stutters=%d\n",
-                    oldUniquePresents, oldOverwritten, oldRepeatedVsyncs,
-                    newUniquePresents, m.overwrittenTotal, newSteadyStutters);
-
-        if (oldOverwritten < 50) Fail("Expected legacy 1-slot model to lose pulldown+jitter frames");
-        if (m.overwrittenTotal != 0 || newUniquePresents != kSimFrames || newSteadyStutters != 0)
+        AppleFrameSinkMetrics dm{};
+        directSink->GetMetrics(dm);
+        if (dm.pendingDepth != 0 || dm.overwrittenTotal != 0 || wakeCount.load() != 120)
         {
-            Fail("New 2-slot PopPending() failed zero-drop zero-stutter proof under 144Hz+NVENC spikes");
+            Fail("Zero-queue direct-push invariants violated");
         }
+        std::printf("[PASS] Zero-queue direct-push proof (120/120 immediate frames, depth=%u, overwritten=%u)\n",
+                    dm.pendingDepth, dm.overwrittenTotal);
 
-        // 2. Overload bounding proof: push 10 frames with no consumer -> depth MUST stay <= 2!
+        // 2. Overload freshest-frame proof: push 10 frames with no consumer -> depth MUST stay 1
+        //    and PopPending() MUST return the newest frame (pool[9 % 4]) so lag never builds up!
         auto boundSink = std::make_shared<AppleFrameSink>(nullptr, nullptr);
         for (int i = 0; i < 10; ++i) boundSink->Present(pool[i % pool.size()]);
         AppleFrameSinkMetrics bm{};
         boundSink->GetMetrics(bm);
-        if (bm.pendingDepth != 2 || bm.overwrittenTotal != 8)
+        CVPixelBufferRef newest = boundSink->PopPending();
+        const bool gotNewest = (newest == pool[9 % pool.size()]);
+        if (newest) CVPixelBufferRelease(newest);
+        if (bm.pendingDepth != 1 || bm.overwrittenTotal != 9 || !gotNewest)
         {
-            Fail("Overload queue bound failed (expected depth=2, overwritten=8)");
+            Fail("Zero-queue freshest-frame bound failed (expected depth=1, overwritten=9, newest frame)");
         }
-        std::printf("[PASS] Overload bounding proof (10 pushed -> pendingDepth=%u, overwritten=%u)\n",
+        std::printf("[PASS] Freshest-frame overload proof (10 pushed -> pendingDepth=%u, overwritten=%u, returned newest)\n",
                     bm.pendingDepth, bm.overwrittenTotal);
 
         // 3. Live wall-clock PopPending() 60Hz telemetry rollover check (~1.1s)

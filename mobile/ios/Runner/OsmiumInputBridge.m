@@ -318,7 +318,7 @@ static int StickValue(float value) {
     const BOOL urgent = forceImmediate || !_hasLastGamepadState ||
         connected != _lastGamepadConnected || buttons != _lastGamepadButtons;
     const CFTimeInterval now = CACurrentMediaTime();
-    if (urgent || (now - _lastGamepadEmitTime) >= 0.010) {
+    if (urgent || (now - _lastGamepadEmitTime) >= 0.004) {
         [self emitGamepadStateConnected:connected buttons:buttons lt:lt rt:rt lx:lx ly:ly rx:rx ry:ry];
         return;
     }

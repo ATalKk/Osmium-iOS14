@@ -68,7 +68,8 @@ namespace osmium::mobile
         CVPixelBufferRef m_Latest = nullptr;
 #if defined(OSMIUM_IOS_CLIENT)
         void RecordPresentedLocked();
-        static constexpr size_t kMaxPendingFrames = 2;
+        // Zero-backlog latest-frame slot for immediate AVSampleBufferDisplayLayer direct push.
+        static constexpr size_t kMaxPendingFrames = 1;
         std::deque<CVPixelBufferRef> m_Pending;
         uint64_t m_LastPresentUs = 0;
         uint64_t m_WindowStartUs = 0;

@@ -430,25 +430,27 @@ private final class OsmiumInputEvents: NSObject, FlutterStreamHandler {
   }
 }
 
-/// Direct hardware-overlay video renderer backed by AVSampleBufferDisplayLayer + CADisplayLink
-/// mounted underneath the transparent FlutterView. Bypasses FlutterTexture / Impeller Metal
-/// fragment shaders completely so A12 DisplayPipe scans out decoded frames at rock-solid 60Hz.
+/// Direct hardware-overlay video renderer backed by AVSampleBufferDisplayLayer mounted
+/// underneath the transparent FlutterView. Enqueues each decoded IOSurface NV12 frame
+/// IMMEDIATELY on a dedicated .userInteractive serial queue (zero 2-slot queue, zero
+/// CADisplayLink VSync wait, zero Flutter Impeller GPU pass) for minimum input-to-photon lag.
 private final class OsmiumDirectVideoRenderer: NSObject {
   private static var nextSyntheticId: Int64 = 1
 
   let syntheticTextureId: Int64
   private let windowProvider: () -> (UIWindow, OsmiumViewController?, UIView)?
   private let lock = NSLock()
+  private let enqueueQueue = DispatchQueue(
+    label: "com.osmium.directvideo.enqueue",
+    qos: .userInteractive
+  )
   private(set) var surfaceId: Int64 = 0
   private var closed = false
   private var foreground = true
-  private var linkPaused = true
-  private var wakeScheduled = false
-  private var idleTicks = 0
+  private var drainScheduled = false
 
   private let containerView: UIView
   private let displayLayer: AVSampleBufferDisplayLayer
-  private var displayLink: CADisplayLink?
   private var cachedFormat: CMVideoFormatDescription?
   private var cachedWidth: Int = 0
   private var cachedHeight: Int = 0
@@ -480,20 +482,14 @@ private final class OsmiumDirectVideoRenderer: NSObject {
     failedObserver = NotificationCenter.default.addObserver(
       forName: .AVSampleBufferDisplayLayerFailedToDecode,
       object: layer,
-      queue: .main
+      queue: nil
     ) { [weak self] _ in
-      self?.displayLayer.flush()
+      guard let self else { return }
+      self.enqueueQueue.async {
+        self.displayLayer.flush()
+      }
     }
 
-    let link = CADisplayLink(target: self, selector: #selector(onDisplayLink(_:)))
-    if let (window, _, _) = windowProvider() {
-      link.preferredFramesPerSecond = window.screen.maximumFramesPerSecond
-    } else {
-      link.preferredFramesPerSecond = 60
-    }
-    link.isPaused = true
-    link.add(to: .main, forMode: .common)
-    displayLink = link
     attachIfNeeded()
   }
 
@@ -558,23 +554,27 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   }
 
   func setForeground(_ active: Bool) {
-    lock.lock()
-    foreground = active
-    let isClosed = closed
-    lock.unlock()
-    guard !isClosed else { return }
     if !active {
       lock.lock()
-      linkPaused = true
+      foreground = false
+      let isClosed = closed
       lock.unlock()
-      displayLink?.isPaused = true
+      if !isClosed {
+        enqueueQueue.sync {
+          self.displayLayer.flush()
+        }
+      }
     } else {
-      displayLayer.flush()
-      idleTicks = 0
-      lock.lock()
-      linkPaused = false
-      lock.unlock()
-      displayLink?.isPaused = false
+      enqueueQueue.async { [weak self] in
+        guard let self else { return }
+        self.lock.lock()
+        let isClosed = self.closed
+        if !isClosed { self.foreground = true }
+        self.lock.unlock()
+        guard !isClosed else { return }
+        self.displayLayer.flush()
+        self.drainPendingOnEnqueueQueue()
+      }
     }
   }
 
@@ -596,62 +596,59 @@ private final class OsmiumDirectVideoRenderer: NSObject {
     if old > 0 { OsmiumMac_DestroyFrameSink(old) }
   }
 
-  /// Called from VideoToolbox's callback thread when a decoded frame enters AppleFrameSink.
-  /// During steady 60fps video, displayLink is already running so this does ZERO main-thread dispatches!
+  /// Called on VideoToolbox's callback thread the microsecond a frame finishes decoding.
+  /// Dispatches immediately onto enqueueQueue (no Main Thread hop, no CADisplayLink delay).
   private func frameReady() {
     lock.lock()
-    if closed || !foreground {
+    if closed || !foreground || drainScheduled {
       lock.unlock()
       return
     }
-    let needsWake = linkPaused && !wakeScheduled
-    if needsWake { wakeScheduled = true }
+    drainScheduled = true
     lock.unlock()
-    if needsWake {
-      DispatchQueue.main.async(qos: .userInteractive) { [weak self] in
-        guard let self else { return }
-        self.lock.lock()
-        self.wakeScheduled = false
-        let active = !self.closed && self.foreground
-        if active { self.linkPaused = false }
-        self.lock.unlock()
-        if active {
-          self.idleTicks = 0
-          self.displayLink?.isPaused = false
-        }
-      }
+    enqueueQueue.async { [weak self] in
+      self?.drainPendingOnEnqueueQueue()
     }
   }
 
-  @objc private func onDisplayLink(_ link: CADisplayLink) {
-    lock.lock()
-    let active = !closed && foreground
-    let id = surfaceId
-    lock.unlock()
-    guard active, id > 0 else {
+  private func drainPendingOnEnqueueQueue() {
+    while true {
       lock.lock()
-      linkPaused = true
-      lock.unlock()
-      link.isPaused = true
-      return
-    }
-
-    guard let pixelBuffer = OsmiumMac_PopPendingPixelBuffer(id) else {
-      idleTicks += 1
-      if idleTicks >= 15 {
-        lock.lock()
-        linkPaused = true
+      let active = !closed && foreground
+      let id = surfaceId
+      if !active || id <= 0 {
+        drainScheduled = false
         lock.unlock()
-        link.isPaused = true
+        return
       }
-      return
-    }
-    idleTicks = 0
+      lock.unlock()
 
+      if let pixelBuffer = OsmiumMac_PopPendingPixelBuffer(id) {
+        enqueuePixelBuffer(pixelBuffer)
+        continue
+      }
+
+      lock.lock()
+      let stillActive = !closed && foreground && surfaceId == id
+      drainScheduled = false
+      lock.unlock()
+      if !stillActive { return }
+
+      // Re-check once after clearing drainScheduled to close any wake race.
+      guard let lateBuffer = OsmiumMac_PopPendingPixelBuffer(id) else { return }
+      lock.lock()
+      let canEnqueue = !closed && foreground && surfaceId == id
+      if canEnqueue { drainScheduled = true }
+      lock.unlock()
+      if !canEnqueue { return }
+      enqueuePixelBuffer(lateBuffer)
+    }
+  }
+
+  private func enqueuePixelBuffer(_ pixelBuffer: CVPixelBuffer) {
     if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
       displayLayer.flush()
     }
-
     guard let sampleBuffer = makeSampleBuffer(from: pixelBuffer) else { return }
     if displayLayer.isReadyForMoreMediaData {
       displayLayer.enqueue(sampleBuffer)
@@ -712,17 +709,18 @@ private final class OsmiumDirectVideoRenderer: NSObject {
   func close() {
     lock.lock()
     closed = true
+    foreground = false
     lock.unlock()
-    displayLink?.invalidate()
-    displayLink = nil
     replaceSurface(with: 0)
     if let obs = failedObserver {
       NotificationCenter.default.removeObserver(obs)
       failedObserver = nil
     }
-    displayLayer.flushAndRemoveImage()
+    enqueueQueue.sync {
+      self.displayLayer.flushAndRemoveImage()
+      self.cachedFormat = nil
+    }
     containerView.isHidden = true
     containerView.removeFromSuperview()
-    cachedFormat = nil
   }
 }

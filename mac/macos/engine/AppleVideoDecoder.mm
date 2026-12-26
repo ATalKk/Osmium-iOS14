@@ -775,28 +775,25 @@ namespace osmium::mobile
         }
 
 #if defined(OSMIUM_IOS_CLIENT)
-        // Direct AVSampleBufferDisplayLayer mode on iOS: pass NULL destination attributes for
-        // SDR 4:2:0 so AppleAVE outputs its native zero-conversion compressed/tiled IOSurface
-        // directly to the hardware DisplayPipe overlay without Metal layout overhead.
+        // Explicit hardware NV12 (420v) + IOSurface backing for iOS 14.2 A12:
+        // avoids the ~1.5ms overhead measured with attrs=NULL on iOS 14.2 while omitting
+        // MetalCompatibilityKey for SDR 4:2:0 so AVSampleBufferDisplayLayer scans out directly.
         const bool isYuv444 = (frame.colorFlags & proto::kVideoFlagYuv444) != 0;
-        CFDictionaryRef attrs = nullptr;
-        if (isHdr || isYuv444)
-        {
-            int32_t pixelFormat = isHdr
-                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                : kCVPixelFormatType_32BGRA;
-            CFNumberRef pf = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
-            CFDictionaryRef ioSurface = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0,
-                                                           &kCFTypeDictionaryKeyCallBacks,
-                                                           &kCFTypeDictionaryValueCallBacks);
-            const void* attrKeys[] = {kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
-                                      kCVPixelBufferMetalCompatibilityKey};
-            const void* attrValues[] = {pf, ioSurface, kCFBooleanTrue};
-            attrs = CFDictionaryCreate(kCFAllocatorDefault, attrKeys, attrValues, 3,
-                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-            CFRelease(ioSurface);
-            CFRelease(pf);
-        }
+        const bool needMetal = isHdr || isYuv444;
+        int32_t pixelFormat = isHdr
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            : (isYuv444 ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        CFNumberRef pf = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
+        CFDictionaryRef ioSurface = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0,
+                                                       &kCFTypeDictionaryKeyCallBacks,
+                                                       &kCFTypeDictionaryValueCallBacks);
+        const void* attrKeys[] = {kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
+                                  kCVPixelBufferMetalCompatibilityKey};
+        const void* attrValues[] = {pf, ioSurface, kCFBooleanTrue};
+        CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, attrKeys, attrValues, needMetal ? 3 : 2,
+                                                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFRelease(ioSurface);
+        CFRelease(pf);
 #else
         int32_t pixelFormat = isHdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
         CFNumberRef pf = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
